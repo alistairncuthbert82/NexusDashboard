@@ -1,0 +1,61 @@
+name: nexus-command-centre
+
+services:
+  nexus-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      OPEN_WEBUI_URL: http://open-webui:8080
+      PORT: "3001"
+      HOST: 0.0.0.0
+
+    ports:
+      - "127.0.0.1:3001:3001"
+
+    volumes:
+      - nexus-data:/app/data
+
+    networks:
+      - ai-agents
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  nexus-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:5180:80"
+
+    depends_on:
+      nexus-api:
+        condition: service_healthy
+
+    networks:
+      - ai-agents
+
+networks:
+  ai-agents:
+    external: true
+
+volumes:
+  nexus-data:

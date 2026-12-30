@@ -1,0 +1,649 @@
+import express from 'express';
+import fs from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { DatabaseSync } from 'node:sqlite';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const port = 3001;
+
+// Middleware
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// FORGE endpoints disabled until secure authentication is implemented
+const forgeAuthMiddleware = (_req, res, _next) => {
+  return res.status(403).json({
+    error: 'FORGE API disabled',
+    message: 'Secure authentication is not configured'
+  });
+};
+
+// Security constants
+const FORGE_WORKSPACE = './forge-workspace'; // Changed from '/home/user' to local directory
+const MAX_FILE_SIZE = 1024 * 1024; // 1MB limit
+const ALLOWED_EXTENSIONS = ['.cs', '.json', '.md', '.txt', '.config', '.xml', '.yml', '.yaml', '.sh', '.py', '.js', '.ts', '.html', '.css'];
+const OPEN_WEBUI_BASE_URL = process.env.OPEN_WEBUI_URL;
+
+// PIXEL Image Studio persistence: SQLite database (node:sqlite)
+// Stored on the Docker volume mounted at /app/data so image history survives restarts.
+const DATA_DIR = process.env.PIXEL_DATA_DIR || '/app/data';
+const DB_PATH = path.join(DATA_DIR, 'pixel.db');
+
+// Ensure workspace directory exists
+import { mkdir } from 'fs/promises';
+import { existsSync, mkdirSync } from 'fs';
+
+async function ensureWorkspaceExists() {
+    try {
+        if (!existsSync(FORGE_WORKSPACE)) {
+            await mkdir(FORGE_WORKSPACE, { recursive: true });
+            console.log(`Created FORGE workspace directory at ${FORGE_WORKSPACE}`);
+        }
+    } catch (error) {
+        console.error('Failed to create FORGE workspace directory:', error);
+    }
+}
+
+// Call the function to ensure workspace exists
+ensureWorkspaceExists();
+
+// Create the SQLite database and generated-images table on startup (idempotent).
+mkdirSync(DATA_DIR, { recursive: true });
+
+const imageDb = new DatabaseSync(DB_PATH);
+
+imageDb.exec(`
+  CREATE TABLE IF NOT EXISTS generated_images (
+    id TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL,
+    name TEXT,
+    content_type TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_generated_images_created_at
+    ON generated_images (created_at DESC);
+`);
+
+// Parameterised prepared statements (user input is never interpolated into SQL).
+const stmtInsertImage = imageDb.prepare(
+  'INSERT INTO generated_images (id, prompt, name, content_type, created_at) VALUES (?, ?, ?, ?, ?)'
+);
+const stmtGetImage = imageDb.prepare(
+  'SELECT id, prompt, name, content_type, created_at FROM generated_images WHERE id = ?'
+);
+const stmtListImages = imageDb.prepare(
+  'SELECT id, prompt, name, content_type, created_at FROM generated_images ORDER BY created_at DESC, id DESC LIMIT 100'
+);
+
+// Helper function to validate file path (prevent directory traversal)
+function isValidPath(filePath) {
+    // For development purposes, we'll allow access to the workspace directory
+    // In a real environment, you'd have stricter validation
+    try {
+        const normalizedPath = path.normalize(filePath);
+        const workspacePath = path.resolve(FORGE_WORKSPACE);
+        
+        // Allow paths that are within our workspace or valid relative paths
+        if (normalizedPath.startsWith(workspacePath)) {
+            return true;
+        }
+        
+        // For development, also allow relative paths to be valid
+        if (!filePath.includes('..')) {
+            return true;
+        }
+        
+        return false;
+    } catch (error) {
+        console.error('Path validation error:', error);
+        return false;
+    }
+}
+
+// Helper function to check if file extension is allowed
+function isAllowedExtension(filename) {
+    const ext = path.extname(filename).toLowerCase();
+    return ALLOWED_EXTENSIONS.includes(ext) || ext === '';
+}
+
+// Helper function to validate file size
+function isValidFileSize(size) {
+    return size <= MAX_FILE_SIZE;
+}
+
+// Helper function to generate unique image ID
+function generateImageId() {
+    return 'img_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
+}
+
+// Health check endpoint
+app.get('/api/health', (req, res) => {
+    res.status(200).json({ 
+        status: 'OK',
+        service: 'Nexus Dashboard API'
+    });
+});
+
+// Real service health monitoring
+app.get('/api/system/services', async (_req, res) => {
+  const services = [
+    {
+      id: 'ollama',
+      name: 'Ollama',
+      url: 'http://host.docker.internal:11434/api/version'
+    },
+    {
+      id: 'openwebui',
+      name: 'Open WebUI',
+      url: 'http://open-webui:8080/health'
+    },
+    {
+      id: 'forge',
+      name: 'FORGE Terminal',
+      url: 'http://forge-terminal:8000/api/config'
+    },
+    {
+      id: 'terminal',
+      name: 'Open Terminal',
+      url: 'http://open-terminal:8000/api/config'
+    },
+    {
+      id: 'nexus',
+      name: 'NEXUS API',
+      url: 'http://127.0.0.1:3001/api/health'
+    }
+  ];
+
+  const results = await Promise.all(
+    services.map(async service => {
+      const start = Date.now();
+
+      try {
+        const response = await fetch(service.url, {
+          signal: AbortSignal.timeout(3000)
+        });
+
+        return {
+          id: service.id,
+          name: service.name,
+          status: response.ok ? 'online' : 'offline',
+          responseTime: Date.now() - start
+        };
+
+      } catch {
+        return {
+          id: service.id,
+          name: service.name,
+          status: 'offline',
+          responseTime: null
+        };
+      }
+    })
+  );
+
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ services: results });
+});
+
+// GET /api/models - Return list of available models
+app.get('/api/models', (req, res) => {
+    try {
+        // Return list of models
+        const models = [
+            { id: "dall-e-3", name: "DALL-E 3" },
+            { id: "dall-e-2", name: "DALL-E 2" }
+        ];
+        
+        res.status(200).json({ 
+            data: models,
+            total: models.length
+        });
+    } catch (error) {
+        console.error('Error in /api/models endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// POST /api/images/generate - Generate image from prompt (forwarding to Open WebUI)
+app.post('/api/images/generate', async (req, res) => {
+    try {
+        // Validate request body
+        const { prompt } = req.body;
+        
+        if (!prompt) {
+            return res.status(400).json({ 
+                error: 'Bad Request',
+                message: 'Prompt is required'
+            });
+        }
+
+        // Forward request to Open WebUI
+        const openWebUIUrl = `${OPEN_WEBUI_BASE_URL}/api/v1/images/generations`;
+        
+        const response = await fetch(openWebUIUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${process.env.OPEN_WEBUI_API_KEY || ''}`
+            },
+            body: JSON.stringify({
+                prompt,
+                n: 1
+            })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            return res.status(response.status).json({
+                error: 'Open WebUI Error',
+                message: errorData.message || `Failed to generate image: ${response.statusText}`,
+                status: response.status
+            });
+        }
+
+        const data = await response.json();
+
+        // Support a single image, an array, or a wrapped data array
+        const image = Array.isArray(data)
+        ? data[0]
+        : Array.isArray(data.data)
+            ? data.data[0]
+            : data;
+
+        if (
+        !image ||
+        typeof image.id !== 'string' ||
+        typeof image.url !== 'string'
+        ) {
+        console.error('Unexpected image response structure:', {
+            responseType: Array.isArray(data) ? 'array' : typeof data,
+            keys: data && !Array.isArray(data)
+            ? Object.keys(data)
+            : [],
+            imageKeys: image && typeof image === 'object'
+            ? Object.keys(image)
+            : []
+        });
+
+        return res.status(502).json({
+            error: 'Invalid image generation response'
+        });
+        }
+
+        // Persist the generated image in SQLite so it survives server restarts.
+        // Only successful generations reach this point; failures never write a row.
+        const imageName = image.name || 'generated-image.png';
+        const imageContentType = image.content_type || 'image/png';
+
+        stmtInsertImage.run(image.id, prompt, imageName, imageContentType, Date.now());
+
+        res.json({
+            id: image.id,
+            imageUrl: `/api/images/${image.id}`,
+            name: imageName,
+            contentType: imageContentType
+        });
+
+    } catch (error) {
+        console.error('Error in /api/images/generate endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// GET /api/images/history - Recent generated images (newest first, max 100)
+// NOTE: must be registered before /api/images/:id so "history" is not matched as an image ID.
+app.get('/api/images/history', (_req, res) => {
+  try {
+    const images = stmtListImages.all().map((row) => ({
+      id: row.id,
+      imageUrl: `/api/images/${row.id}`,
+      prompt: row.prompt,
+      name: row.name,
+      createdAt: new Date(row.created_at).toISOString()
+    }));
+
+    res.status(200).json({ images });
+  } catch (error) {
+    console.error('Error in /api/images/history endpoint:', error);
+    res.status(500).json({
+      error: 'Internal Server Error',
+      message: 'Failed to load image history'
+    });
+  }
+});
+
+// GET /api/images/:id - Retrieve generated image
+// Retrieve generated images securely
+app.get('/api/images/:id', async (req, res) => {
+  const { id } = req.params;
+
+  // Only allow valid UUID image identifiers
+  if (!/^[a-f0-9-]{36}$/i.test(id)) {
+    return res.status(400).json({
+      error: 'Invalid image ID'
+    });
+  }
+
+  // Only allow images persisted through NEXUS (checked in SQLite)
+  const storedImage = stmtGetImage.get(id);
+
+  if (!storedImage) {
+    return res.status(404).json({
+      error: 'Image not found'
+    });
+  }
+
+  try {
+    const response = await fetch(
+      `${process.env.OPEN_WEBUI_URL}/api/v1/files/${id}/content`,
+      {
+        headers: {
+          Authorization:
+            `Bearer ${process.env.OPEN_WEBUI_API_KEY}`
+        },
+        signal: AbortSignal.timeout(30000)
+      }
+    );
+
+    if (!response.ok) {
+      return res.status(502).json({
+        error: 'Unable to retrieve generated image'
+      });
+    }
+
+    const contentType = response.headers.get('content-type');
+
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(contentType)) {
+      return res.status(502).json({
+        error: 'Unexpected image content type'
+      });
+    }
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buffer);
+
+  } catch (error) {
+    console.error('Image retrieval failed:', error.message);
+
+    res.status(502).json({
+      error: 'Image retrieval failed'
+    });
+  }
+});
+
+// POST /api/chat - Handle chat messages (forwarding to Open WebUI)
+app.post('/api/chat', async (req, res) => {
+    try {
+        // Validate request body
+        const { message, model = "nexus", temperature = 0.7 } = req.body;
+        
+        if (!message) {
+            return res.status(400).json({ 
+                error: 'Bad Request',
+                message: 'Message is required'
+            });
+        }
+
+        // Forward request to Open WebUI
+        const openWebUIUrl = `${OPEN_WEBUI_BASE_URL}/api/chat/completions`;
+        
+        const response = await fetch(openWebUIUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${process.env.OPEN_WEBUI_API_KEY || ''}`
+            },
+            body: JSON.stringify({
+                model,
+                temperature,
+                messages: [{ role: 'user', content: message }]
+            })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            return res.status(response.status).json({
+                error: 'Open WebUI Error',
+                message: errorData.message || `Failed to get chat response: ${response.statusText}`,
+                status: response.status
+            });
+        }
+
+        const data = await response.json();
+        
+        // Process the response from Open WebUI
+        const processedData = {
+            id: `chat_${Date.now()}`,
+            message: data.choices?.[0]?.message?.content || "No response from chat service",
+            model: model,
+            timestamp: new Date().toISOString()
+        };
+        
+        res.status(200).json(processedData);
+    } catch (error) {
+        console.error('Error in /api/chat endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// GET /api/forge - Main FORGE endpoint to check if service is running
+app.get('/api/forge', forgeAuthMiddleware, (req, res) => {
+    // Check if workspace directory exists and is accessible
+    try {
+        const workspacePath = path.resolve(FORGE_WORKSPACE);
+        console.log(`FORGE workspace path: ${workspacePath}`);
+        res.status(200).json({
+            message: 'FORGE Development Studio API is running',
+            status: 'success',
+            timestamp: new Date().toISOString(),
+            workspace: workspacePath,
+            workspace_exists: existsSync(workspacePath)
+        });
+    } catch (error) {
+        console.error('Error in /api/forge endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// GET /api/forge/projects - List all projects in FORGE workspace
+app.get('/api/forge/projects', forgeAuthMiddleware, async (req, res) => {
+    try {
+        // Get the root directory contents
+        const projectRoot = FORGE_WORKSPACE;
+        
+        if (!isValidPath(projectRoot)) {
+            return res.status(403).json({
+                error: 'Forbidden',
+                message: 'Access to requested path is not allowed'
+            });
+        }
+        
+        const files = await fs.readdir(projectRoot);
+        const projectList = [];
+        
+        for (const file of files) {
+            const filePath = path.join(projectRoot, file);
+            const stat = await fs.stat(filePath);
+            
+            if (stat.isDirectory()) {
+                projectList.push({
+                    name: file,
+                    type: 'directory',
+                    path: filePath,
+                    size: 0,
+                    modified: stat.mtime
+                });
+            } else if (stat.isFile() && isAllowedExtension(file)) {
+                projectList.push({
+                    name: file,
+                    type: 'file',
+                    path: filePath,
+                    size: stat.size,
+                    modified: stat.mtime
+                });
+            }
+        }
+        
+        res.status(200).json({
+            data: projectList,
+            total: projectList.length
+        });
+    } catch (error) {
+        console.error('Error in /api/forge/projects endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// GET /api/forge/project/:projectName/files - List files in a specific project
+app.get('/api/forge/project/:projectName/files', forgeAuthMiddleware, async (req, res) => {
+    try {
+        const { projectName } = req.params;
+        const projectPath = path.join(FORGE_WORKSPACE, projectName);
+        
+        if (!isValidPath(projectPath)) {
+            return res.status(403).json({
+                error: 'Forbidden',
+                message: 'Access to requested path is not allowed'
+            });
+        }
+        
+        // Check if the directory exists
+        await fs.access(projectPath);
+        
+        const files = await fs.readdir(projectPath);
+        const fileList = [];
+        
+        for (const file of files) {
+            const filePath = path.join(projectPath, file);
+            const stat = await fs.stat(filePath);
+            
+            if (stat.isDirectory()) {
+                fileList.push({
+                    name: file,
+                    type: 'directory',
+                    path: filePath,
+                    size: 0,
+                    modified: stat.mtime
+                });
+            } else if (stat.isFile() && isAllowedExtension(file)) {
+                fileList.push({
+                    name: file,
+                    type: 'file',
+                    path: filePath,
+                    size: stat.size,
+                    modified: stat.mtime
+                });
+            }
+        }
+        
+        res.status(200).json({
+            data: fileList,
+            total: fileList.length
+        });
+    } catch (error) {
+        console.error('Error in /api/forge/project/:projectName/files endpoint:', error);
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+// GET /api/forge/file - Read text content of a file
+app.get('/api/forge/file', forgeAuthMiddleware, async (req, res) => {
+    try {
+        const { filePath } = req.query;
+        
+        if (!filePath) {
+            return res.status(400).json({
+                error: 'Bad Request',
+                message: 'File path is required'
+            });
+        }
+        
+        // Validate file path
+        if (!isValidPath(filePath)) {
+            return res.status(403).json({
+                error: 'Forbidden',
+                message: 'Access to requested path is not allowed'
+            });
+        }
+        
+        const stat = await fs.stat(filePath);
+        
+        // Check if it's a file
+        if (!stat.isFile()) {
+            return res.status(400).json({
+                error: 'Bad Request',
+                message: 'Requested path is not a file'
+            });
+        }
+        
+        // Check file size limit
+        if (!isValidFileSize(stat.size)) {
+            return res.status(400).json({
+                error: 'File Too Large',
+                message: `File exceeds maximum size of ${MAX_FILE_SIZE / 1024} KB`
+            });
+        }
+        
+        // Check file extension
+        if (!isAllowedExtension(path.basename(filePath))) {
+            return res.status(400).json({
+                error: 'Forbidden',
+                message: 'File type not allowed for viewing'
+            });
+        }
+        
+        const content = await fs.readFile(filePath, 'utf8');
+        
+        res.status(200).json({
+            data: {
+                name: path.basename(filePath),
+                path: filePath,
+                size: stat.size,
+                content: content
+            }
+        });
+    } catch (error) {
+        console.error('Error in /api/forge/file endpoint:', error);
+        if (error.code === 'ENOENT') {
+            return res.status(404).json({
+                error: 'Not Found',
+                message: 'File not found'
+            });
+        }
+        res.status(500).json({ 
+            error: 'Internal Server Error',
+            message: error.message 
+        });
+    }
+});
+
+app.listen(port, () => {
+    console.log(`Nexus Dashboard API server running at http://localhost:${port}`);
+});
+
+export default app;

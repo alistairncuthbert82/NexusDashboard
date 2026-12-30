@@ -1,0 +1,205 @@
+/* Cyberpunk Theme Styles */
+
+/* Neon glow effects */
+.neon-text {
+  text-shadow: 0 0 5px #00f2fe, 0 0 10px #00f2fe, 0 0 15px #00f2fe;
+}
+
+.pulse-glow {
+  animation: pulse 2s infinite;
+}
+
+@keyframes pulse {
+  0% { box-shadow: 0 0 5px #00f2fe; }
+  50% { box-shadow: 0 0 20px #00f2fe, 0 0 30px #4facfe; }
+  100% { box-shadow: 0 0 5px #00f2fe; }
+}
+
+.glow-border {
+  border: 1px solid transparent;
+  position: relative;
+}
+
+.glow-border::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  right: -1px;
+  bottom: -1px;
+  background: linear-gradient(45deg, #00f2fe, #4facfe, #834d9b, #d04ed6, #00f2fe);
+  background-size: 400%;
+  border-radius: inherit;
+  z-index: -1;
+  animation: glow-border-animation 3s linear infinite;
+}
+
+@keyframes glow-border-animation {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.glow-border-hover:hover::before {
+  animation: glow-border-animation 1s infinite;
+}
+
+/* Floating animation */
+.float-animation {
+  animation: float 6s ease-in-out infinite;
+}
+
+@keyframes float {
+  0% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+  100% { transform: translateY(0px); }
+}
+
+/* Alien element effect */
+.alien-element {
+  box-shadow: 0 0 15px rgba(0, 242, 254, 0.3);
+  position: relative;
+  overflow: hidden;
+}
+
+.alien-element::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(45deg, transparent 49%, rgba(0, 242, 254, 0.1) 50%, transparent 51%);
+  background-size: 200% 200%;
+  animation: alien-animation 3s ease-in-out infinite;
+}
+
+@keyframes alien-animation {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 100% 100%; }
+  100% { background-position: 0% 0%; }
+}
+
+/* Glitch title effect */
+.glitch-title {
+  position: relative;
+  display: inline-block;
+}
+
+.glitch-title::before,
+.glitch-title::after {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.glitch-title::before {
+  left: 2px;
+  text-shadow: -2px 0 #ff00c1;
+  clip: rect(44px, 450px, 56px, 0);
+  animation: glitch-anim 5s infinite linear alternate-reverse;
+}
+
+.glitch-title::after {
+  left: -2px;
+  text-shadow: -2px 2px #00fff9;
+  clip: rect(44px, 450px, 56px, 0);
+  animation: glitch-anim2 5s infinite linear alternate-reverse;
+}
+
+@keyframes glitch-anim {
+  0% { clip: rect(42px, 9999px, 44px, 0); }
+  5% { clip: rect(12px, 9999px, 59px, 0); }
+  10% { clip: rect(48px, 9999px, 29px, 0); }
+  15% { clip: rect(42px, 9999px, 73px, 0); }
+  20% { clip: rect(63px, 9999px, 27px, 0); }
+  25% { clip: rect(34px, 9999px, 55px, 0); }
+  30% { clip: rect(86px, 9999px, 73px, 0); }
+  35% { clip: rect(20px, 9999px, 20px, 0); }
+  40% { clip: rect(26px, 9999px, 60px, 0); }
+  45% { clip: rect(25px, 9999px, 40px, 0); }
+  50% { clip: rect(61px, 9999px, 61px, 0); }
+  55% { clip: rect(48px, 9999px, 24px, 0); }
+  60% { clip: rect(25px, 9999px, 73px, 0); }
+  65% { clip: rect(73px, 9999px, 48px, 0); }
+  70% { clip: rect(31px, 9999px, 72px, 0); }
+  75% { clip: rect(44px, 9999px, 42px, 0); }
+  80% { clip: rect(56px, 9999px, 23px, 0); }
+  85% { clip: rect(24px, 9999px, 17px, 0); }
+  90% { clip: rect(64px, 9999px, 20px, 0); }
+  95% { clip: rect(31px, 9999px, 33px, 0); }
+  100% { clip: rect(71px, 9999px, 73px, 0); }
+}
+
+@keyframes glitch-anim2 {
+  0% { clip: rect(65px, 9999px, 100px, 0); }
+  5% { clip: rect(22px, 9999px, 74px, 0); }
+  10% { clip: rect(64px, 9999px, 33px, 0); }
+  15% { clip: rect(14px, 9999px, 82px, 0); }
+  20% { clip: rect(15px, 9999px, 64px, 0); }
+  25% { clip: rect(37px, 9999px, 84px, 0); }
+  30% { clip: rect(20px, 9999px, 23px, 0); }
+  35% { clip: rect(86px, 9999px, 20px, 0); }
+  40% { clip: rect(85px, 9999px, 65px, 0); }
+  45% { clip: rect(37px, 9999px, 65px, 0); }
+  50% { clip: rect(61px, 9999px, 20px, 0); }
+  55% { clip: rect(45px, 9999px, 73px, 0); }
+  60% { clip: rect(48px, 9999px, 100px, 0); }
+  65% { clip: rect(25px, 9999px, 61px, 0); }
+  70% { clip: rect(37px, 9999px, 34px, 0); }
+  75% { clip: rect(18px, 9999px, 23px, 0); }
+  80% { clip: rect(29px, 9999px, 72px, 0); }
+  85% { clip: rect(46px, 9999px, 14px, 0); }
+  90% { clip: rect(40px, 9999px, 23px, 0); }
+  95% { clip: rect(18px, 9999px, 62px, 0); }
+  100% { clip: rect(47px, 9999px, 52px, 0); }
+}
+
+/* Cyberpunk text gradient */
+.cyber-text-gradient {
+  background: linear-gradient(45deg, #00f2fe, #4facfe, #834d9b, #d04ed6);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  text-fill-color: transparent;
+}
+
+/* Cyberpunk button styles */
+.cyber-button {
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s ease;
+}
+
+.cyber-button::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(0, 242, 254, 0.3), transparent);
+  transition: 0.5s;
+}
+
+.cyber-button:hover::before {
+  left: 100%;
+}
+
+/* Cyberpunk card styles */
+.cyber-card {
+  background: rgba(25, 25, 35, 0.7);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 242, 254, 0.3);
+  box-shadow: 0 0 20px rgba(0, 242, 254, 0.2);
+  transition: all 0.3s ease;
+}
+
+.cyber-card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 10px 25px rgba(0, 242, 254, 0.3);
+  border-color: rgba(79, 172, 254, 0.6);
+}
