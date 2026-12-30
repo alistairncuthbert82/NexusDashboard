@@ -38,26 +38,28 @@ const server = http.createServer(async (req, res) => {
 
     const [name, utilisation, memoryUsed, memoryTotal, temperature] = values;
 
-    const metrics = {
+    // Contract with src/components/GpuMonitor.tsx (reads data.result[0] with
+    // nvidia-smi style keys): { result: [ { name, 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu' } ] }
+    const sample = {
       name,
-      utilisation: Number(utilisation),
-      memoryUsed: Number(memoryUsed),
-      memoryTotal: Number(memoryTotal),
-      temperature: Number(temperature)
+      'utilization.gpu': Number(utilisation),
+      'memory.used': Number(memoryUsed),
+      'memory.total': Number(memoryTotal),
+      'temperature.gpu': Number(temperature)
     };
 
     if (
       !name ||
-      Object.entries(metrics)
+      Object.entries(sample)
         .filter(([key]) => key !== 'name')
         .some(([, value]) => !Number.isFinite(value)) ||
-      metrics.memoryTotal <= 0
+      sample['memory.total'] <= 0
     ) {
       throw new Error('Invalid GPU metrics');
     }
 
     res.writeHead(200);
-    res.end(JSON.stringify(metrics));
+    res.end(JSON.stringify({ result: [sample] }));
 
   } catch (error) {
     console.error('GPU monitoring error:', error.message);

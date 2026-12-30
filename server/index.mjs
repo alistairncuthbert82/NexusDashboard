@@ -3,15 +3,19 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const port = 3001;
+// Allow an override for local/testing runs (e.g. PORT=3217 node server/index.mjs).
+const port = process.env.PORT ? Number(process.env.PORT) : 3001;
 
 // Middleware
-app.use(express.json());
+// 16 MB JSON body limit: PIXEL image uploads arrive base64-encoded (~33% inflation),
+// so a 10 MB image (~13.3 MB base64) fits within this cap.
+app.use(express.json({ limit: '16mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // FORGE endpoints disabled until secure authentication is implemented
@@ -25,6 +29,7 @@ const forgeAuthMiddleware = (_req, res, _next) => {
 // Security constants
 const FORGE_WORKSPACE = './forge-workspace'; // Changed from '/home/user' to local directory
 const MAX_FILE_SIZE = 1024 * 1024; // 1MB limit
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10 MB limit for PIXEL image uploads (kept separate from FORGE's MAX_FILE_SIZE)
 const ALLOWED_EXTENSIONS = ['.cs', '.json', '.md', '.txt', '.config', '.xml', '.yml', '.yaml', '.sh', '.py', '.js', '.ts', '.html', '.css'];
 const OPEN_WEBUI_BASE_URL = process.env.OPEN_WEBUI_URL;
 
@@ -32,6 +37,7 @@ const OPEN_WEBUI_BASE_URL = process.env.OPEN_WEBUI_URL;
 // Stored on the Docker volume mounted at /app/data so image history survives restarts.
 const DATA_DIR = process.env.PIXEL_DATA_DIR || '/app/data';
 const DB_PATH = path.join(DATA_DIR, 'pixel.db');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 
 // Ensure workspace directory exists
 import { mkdir } from 'fs/promises';
@@ -53,6 +59,7 @@ ensureWorkspaceExists();
 
 // Create the SQLite database and generated-images table on startup (idempotent).
 mkdirSync(DATA_DIR, { recursive: true });
+mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const imageDb = new DatabaseSync(DB_PATH);
 
@@ -62,22 +69,37 @@ imageDb.exec(`
     prompt TEXT NOT NULL,
     name TEXT,
     content_type TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'openwebui'
   );
   CREATE INDEX IF NOT EXISTS idx_generated_images_created_at
     ON generated_images (created_at DESC);
 `);
 
+// Migration for databases created before the "source" column existed.
+try {
+  const cols = imageDb.prepare('PRAGMA table_info(generated_images)').all();
+  if (!cols.some((c) => c.name === 'source')) {
+    imageDb.exec(
+      "ALTER TABLE generated_images ADD COLUMN source TEXT NOT NULL DEFAULT 'openwebui'"
+    );
+    console.log('[PIXEL] Migrated generated_images: added "source" column');
+  }
+} catch (e) {
+  console.warn('[PIXEL] source-column migration check skipped:', e.message);
+}
+
 // Parameterised prepared statements (user input is never interpolated into SQL).
 const stmtInsertImage = imageDb.prepare(
-  'INSERT INTO generated_images (id, prompt, name, content_type, created_at) VALUES (?, ?, ?, ?, ?)'
+  'INSERT INTO generated_images (id, prompt, name, content_type, created_at, source) VALUES (?, ?, ?, ?, ?, ?)'
 );
 const stmtGetImage = imageDb.prepare(
-  'SELECT id, prompt, name, content_type, created_at FROM generated_images WHERE id = ?'
+  'SELECT id, prompt, name, content_type, created_at, source FROM generated_images WHERE id = ?'
 );
 const stmtListImages = imageDb.prepare(
-  'SELECT id, prompt, name, content_type, created_at FROM generated_images ORDER BY created_at DESC, id DESC LIMIT 100'
+  'SELECT id, prompt, name, content_type, created_at, source FROM generated_images ORDER BY created_at DESC, id DESC LIMIT 100'
 );
+const stmtDeleteImage = imageDb.prepare('DELETE FROM generated_images WHERE id = ?');
 
 // Helper function to validate file path (prevent directory traversal)
 function isValidPath(filePath) {
@@ -282,7 +304,7 @@ app.post('/api/images/generate', async (req, res) => {
         const imageName = image.name || 'generated-image.png';
         const imageContentType = image.content_type || 'image/png';
 
-        stmtInsertImage.run(image.id, prompt, imageName, imageContentType, Date.now());
+        stmtInsertImage.run(image.id, prompt, imageName, imageContentType, Date.now(), 'openwebui');
 
         res.json({
             id: image.id,
@@ -309,7 +331,8 @@ app.get('/api/images/history', (_req, res) => {
       imageUrl: `/api/images/${row.id}`,
       prompt: row.prompt,
       name: row.name,
-      createdAt: new Date(row.created_at).toISOString()
+      createdAt: new Date(row.created_at).toISOString(),
+      source: row.source || 'openwebui'
     }));
 
     res.status(200).json({ images });
@@ -341,6 +364,21 @@ app.get('/api/images/:id', async (req, res) => {
     return res.status(404).json({
       error: 'Image not found'
     });
+  }
+
+  // Locally uploaded images are served straight from disk (they never
+  // exist on Open WebUI, so we must not try to proxy them).
+  if (storedImage.source === 'local') {
+    const filePath = path.join(UPLOADS_DIR, `${id}.bin`);
+    try {
+      const buffer = await fs.readFile(filePath);
+      res.setHeader('Content-Type', storedImage.content_type || 'image/png');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      return res.send(buffer);
+    } catch (fileErr) {
+      console.error('[PIXEL] Failed to read local upload:', fileErr.message);
+      return res.status(500).json({ error: 'Failed to read uploaded image' });
+    }
   }
 
   try {
@@ -384,17 +422,140 @@ app.get('/api/images/:id', async (req, res) => {
   }
 });
 
+// DELETE /api/images/:id — remove a generated image (local record + best-effort Open WebUI file delete)
+app.delete('/api/images/:id', async (req, res) => {
+  const { id } = req.params;
+
+  if (!/^[a-f0-9-]{36}$/i.test(id)) {
+    return res.status(400).json({ error: 'Invalid image ID' });
+  }
+
+  try {
+    const storedImage = stmtGetImage.get(id);
+    if (!storedImage) {
+      return res.status(404).json({ error: 'Image not found' });
+    }
+
+    // Locally uploaded images: delete the file on disk (no Open WebUI side).
+    if (storedImage.source === 'local') {
+      try {
+        await fs.unlink(path.join(UPLOADS_DIR, `${id}.bin`));
+        console.log(`[PIXEL] Deleted local upload file for ${id}`);
+      } catch (e) {
+        console.log(`[PIXEL] Local file delete for ${id} skipped: ${e.message}`);
+      }
+    }
+
+    // Best-effort: attempt to delete the file on the Open WebUI side as well.
+    // Failures here are logged but do not prevent the local record from being removed.
+    if (process.env.OPEN_WEBUI_URL) {
+      try {
+        await fetch(`${process.env.OPEN_WEBUI_URL}/api/v1/files/${id}`, {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${process.env.OPEN_WEBUI_API_KEY || ''}`
+          },
+          signal: AbortSignal.timeout(10_000)
+        });
+      } catch (e) {
+        console.log(`[PIXEL] Open WebUI delete for ${id} skipped: ${e.message}`);
+      }
+    }
+
+    stmtDeleteImage.run(id);
+    console.log(`[PIXEL] Deleted image ${id}`);
+
+    res.json({ message: 'Image deleted' });
+  } catch (error) {
+    console.error('Error in DELETE /api/images/:id:', error);
+    res.status(500).json({ error: 'Internal Server Error', message: error.message });
+  }
+});
+
+// POST /api/images/upload — accept a raw image (base64) from the browser,
+// store it on disk, and record it in SQLite as source='local'.
+app.post('/api/images/upload', async (req, res) => {
+  try {
+    const { filename = 'image.png', mimeType = 'image/png', dataBase64 = '' } = req.body || {};
+
+    if (!dataBase64 || typeof dataBase64 !== 'string') {
+      return res.status(400).json({ error: 'Bad Request', message: 'Image data is required' });
+    }
+
+    const normalizedMime = String(mimeType).toLowerCase();
+    if (!normalizedMime.startsWith('image/')) {
+      return res.status(400).json({ error: 'Bad Request', message: 'Only image uploads are allowed' });
+    }
+
+    // Strip a possible data-URL prefix (e.g. "data:image/png;base64,AAAA...").
+    const base64Payload = dataBase64.includes(',') ? dataBase64.slice(dataBase64.indexOf(',') + 1) : dataBase64;
+
+    let buffer;
+    try {
+      buffer = Buffer.from(base64Payload, 'base64');
+    } catch {
+      return res.status(400).json({ error: 'Bad Request', message: 'Invalid base64 image data' });
+    }
+
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Bad Request', message: 'Uploaded image is empty' });
+    }
+    if (buffer.length > MAX_IMAGE_SIZE) {
+      return res.status(413).json({ error: 'Payload Too Large', message: `Image exceeds maximum size of ${MAX_IMAGE_SIZE / (1024 * 1024)} MB` });
+    }
+
+    const id = randomUUID();
+    const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'image.png';
+    const filePath = path.join(UPLOADS_DIR, `${id}.bin`);
+
+    await fs.writeFile(filePath, buffer);
+
+    stmtInsertImage.run(id, 'Uploaded image', safeName, normalizedMime, Date.now(), 'local');
+
+    console.log(`[PIXEL] Uploaded image ${id} (${safeName}, ${buffer.length} bytes)`);
+
+    res.json({
+      id,
+      imageUrl: `/api/images/${id}`,
+      name: safeName,
+      contentType: normalizedMime
+    });
+  } catch (error) {
+    console.error('Error in /api/images/upload endpoint:', error);
+    res.status(500).json({ error: 'Internal Server Error', message: error.message });
+  }
+});
+
 // POST /api/chat - Handle chat messages (forwarding to Open WebUI)
 app.post('/api/chat', async (req, res) => {
     try {
         // Validate request body
-        const { message, model = "nexus", temperature = 0.7 } = req.body;
+        const { message, model = "nexus", temperature = 0.7, attachment } = req.body;
         
         if (!message) {
             return res.status(400).json({ 
                 error: 'Bad Request',
                 message: 'Message is required'
             });
+        }
+
+        // Fold an attached file's text content into the prompt so the model
+        // can see it. Only non-empty text content is forwarded; oversized
+        // payloads are truncated to keep the request small.
+        let finalMessage = message;
+        if (
+            attachment &&
+            typeof attachment === 'object' &&
+            typeof attachment.name === 'string' &&
+            typeof attachment.content === 'string' &&
+            attachment.content.length > 0
+        ) {
+            const maxChars = 120 * 1024;
+            const content = attachment.content.slice(0, maxChars);
+            const truncated = attachment.content.length > maxChars
+                ? `\n[... truncated after ${maxChars} characters ...]`
+                : '';
+            finalMessage = `${message}\n\n[Attached file: ${attachment.name}]\n${content}${truncated}`;
         }
 
         // Forward request to Open WebUI
@@ -409,7 +570,7 @@ app.post('/api/chat', async (req, res) => {
             body: JSON.stringify({
                 model,
                 temperature,
-                messages: [{ role: 'user', content: message }]
+                messages: [{ role: 'user', content: finalMessage }]
             })
         });
 

@@ -19,9 +19,12 @@ type Agent = {
 interface LeftSidebarProps {
   currentAgent: string;
   onAgentChange: (agentId: string) => void;
+  /** Run the given task brief through the 3-agent pipeline. */
+  onRunPipeline?: (task: string) => void;
 }
 
-const LeftSidebar = ({ currentAgent, onAgentChange }: LeftSidebarProps) => {
+const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebarProps) => {
+  const [pipelineTask, setPipelineTask] = useState('');
   const [agents] = useState<Agent[]>([
     {
       id: 'nexus',
@@ -40,7 +43,7 @@ const LeftSidebar = ({ currentAgent, onAgentChange }: LeftSidebarProps) => {
     {
       id: 'forge',
       name: 'FORGE',
-      status: 'busy',
+      status: 'online',
       icon: <Database className="w-5 h-5" />,
       description: 'Data Processing Agent'
     },
@@ -54,7 +57,7 @@ const LeftSidebar = ({ currentAgent, onAgentChange }: LeftSidebarProps) => {
     {
       id: 'pixel',
       name: 'PIXEL',
-      status: 'offline',
+      status: 'online',
       icon: <Globe className="w-5 h-5" />,
       description: 'Visualization Agent'
     }
@@ -90,7 +93,7 @@ const LeftSidebar = ({ currentAgent, onAgentChange }: LeftSidebarProps) => {
           <div 
             key={agent.id}
             onClick={() => handleAgentClick(agent.id)}
-            className={`bg-gray-800/50 border border-cyan-500/20 hover:border-ccyan-500/50 transition-all duration-200 rounded-lg p-3 cursor-pointer cyber-card glow-border-hover ${
+            className={`bg-gray-800/50 border border-cyan-500/20 hover:border-cyan-500/50 transition-all duration-200 rounded-lg p-3 cursor-pointer cyber-card glow-border-hover ${
               currentAgent.toLowerCase() === agent.id ? 'ring-2 ring-cyan-500/50' : ''
             }`}
           >
@@ -113,6 +116,35 @@ const LeftSidebar = ({ currentAgent, onAgentChange }: LeftSidebarProps) => {
           </div>
         ))}
       </div>
+
+      {/* Pipeline Launcher */}
+      {onRunPipeline && (
+        <div className="mt-4 pt-3 border-t border-gray-700">
+          <label className="block text-xs font-medium text-purple-300 mb-1.5" htmlFor="pipeline-task">
+            Run as pipeline
+          </label>
+          <textarea
+            id="pipeline-task"
+            value={pipelineTask}
+            onChange={(e) => setPipelineTask(e.target.value)}
+            placeholder="Describe the task for ARCHITECT → FORGE → SENTINEL…"
+            rows={2}
+            className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50 focus:border-transparent resize-none"
+          />
+          <button
+            onClick={() => {
+              const task = pipelineTask.trim();
+              if (!task) return;
+              onRunPipeline(task);
+              setPipelineTask('');
+            }}
+            disabled={!pipelineTask.trim()}
+            className="mt-2 w-full py-2 rounded-lg text-xs font-semibold bg-gradient-to-r from-purple-500/30 to-cyan-500/30 border border-purple-500/40 text-purple-200 hover:from-purple-500/50 hover:to-cyan-500/50 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Launch pipeline
+          </button>
+        </div>
+      )}
 
       {/* Status Bar */}
       <div className="mt-4 pt-3 border-t border-gray-700">

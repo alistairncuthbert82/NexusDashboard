@@ -7,18 +7,30 @@ import RightSidebar from './components/RightSidebar';
 import ForgeSidebar from './components/ForgeSidebar';
 import ForgeFileViewer from './components/ForgeFileViewer';
 import PixelImageStudioSimple from './components/PixelImageStudioSimple';
+import AgentWorkflow from './components/AgentWorkflow';
 import { useState, useEffect } from 'react';
 
 type Agent = 'NEXUS' | 'ARCHITECT' | 'FORGE' | 'SENTINEL' | 'PIXEL';
+interface Attachment {
+  name: string;
+  dataUrl: string;
+  mimeType: string;
+  /** Plain-text content extracted for the AI (text-ish files only). */
+  content?: string;
+}
+
 type Message = {
   id: string;
   content: string;
   sender: 'user' | 'agent';
   timestamp: Date;
   agent?: Agent;
+  attachments?: Attachment[];
 };
 
 const STORAGE_KEY = 'nexus-chat-histories-v1';
+const AUTO_SCROLL_KEY = 'nexus-auto-scroll-v1';
+const SPEAK_REPLIES_KEY = 'nexus-speak-replies-v1';
 
 const AGENT_KEYS: Agent[] = ['NEXUS', 'ARCHITECT', 'FORGE', 'SENTINEL', 'PIXEL'];
 
@@ -44,13 +56,30 @@ const toMessageDate = (value: unknown): Date => {
   return Number.isNaN(date.getTime()) ? new Date() : date;
 };
 
-const normalizeMessage = (raw: any): Message => ({
-  id: String(raw?.id ?? Math.random().toString(36).slice(2)),
-  content: String(raw?.content ?? ''),
-  sender: raw?.sender === 'user' ? 'user' : 'agent',
-  timestamp: toMessageDate(raw?.timestamp),
-  agent: AGENT_KEYS.includes(raw?.agent) ? raw.agent : undefined
-});
+const normalizeMessage = (raw: any): Message => {
+  let attachments: Attachment[] | undefined;
+  if (Array.isArray(raw?.attachments)) {
+    const cleaned = raw.attachments
+      .filter((a: any) => a && typeof a === 'object' && typeof a.name === 'string')
+      .map((a: any) => ({
+        name: a.name,
+        mimeType: typeof a.mimeType === 'string' ? a.mimeType : 'application/octet-stream',
+        // Keep only lightweight metadata on reload — the blob/dataUrl and any
+        // large text content are intentionally dropped to protect localStorage.
+        dataUrl: '',
+        content: undefined
+      }));
+    if (cleaned.length > 0) attachments = cleaned;
+  }
+  return {
+    id: String(raw?.id ?? Math.random().toString(36).slice(2)),
+    content: String(raw?.content ?? ''),
+    sender: raw?.sender === 'user' ? 'user' : 'agent',
+    timestamp: toMessageDate(raw?.timestamp),
+    agent: AGENT_KEYS.includes(raw?.agent) ? raw.agent : undefined,
+    attachments
+  };
+};
 
 const loadHistories = (): Record<Agent, Message[]> => {
   const defaults = createDefaultHistories();
@@ -80,7 +109,16 @@ function App() {
   const [agentHistories, setAgentHistories] = useState<Record<Agent, Message[]>>(loadHistories);
   const [messages, setMessages] = useState<Message[]>(agentHistories['NEXUS']);
   const [inputValue, setInputValue] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [autoScroll, setAutoScroll] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(AUTO_SCROLL_KEY);
+      return stored !== null ? stored === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
 
   // Persist conversation histories to localStorage whenever they change.
   useEffect(() => {
@@ -90,6 +128,34 @@ function App() {
       console.error('Failed to save chat histories:', error);
     }
   }, [agentHistories]);
+
+  // Persist the auto-scroll preference.
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_SCROLL_KEY, String(autoScroll));
+    } catch (error) {
+      console.error('Failed to save auto-scroll preference:', error);
+    }
+  }, [autoScroll]);
+
+  const [pipelineMode, setPipelineMode] = useState(false);
+  const [pipelineTask, setPipelineTask] = useState('');
+  const [speakReplies, setSpeakReplies] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(SPEAK_REPLIES_KEY);
+      return stored !== null ? stored === 'true' : false;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SPEAK_REPLIES_KEY, String(speakReplies));
+    } catch (error) {
+      console.error('Failed to save speak-replies preference:', error);
+    }
+  }, [speakReplies]);
 
   const handleAgentChange = (agentId: string) => {
     // Convert agent ID back to proper Agent type for history lookup
@@ -110,13 +176,24 @@ function App() {
   };
 
   const handleSendMessage = async () => {
-    if (!inputValue.trim() || isLoading) return;
+    if ((!inputValue.trim() && !pendingAttachment) || isLoading) return;
+
+    // Capture the pending attachment (if any) for this outgoing message.
+    const outgoingAttachment: Attachment | undefined = pendingAttachment
+      ? {
+          name: pendingAttachment.name,
+          dataUrl: pendingAttachment.dataUrl,
+          mimeType: pendingAttachment.mimeType,
+          content: pendingAttachment.content
+        }
+      : undefined;
 
     const newMessage: Message = {
       id: Date.now().toString(),
       content: inputValue,
       sender: 'user',
-      timestamp: new Date()
+      timestamp: new Date(),
+      attachments: outgoingAttachment ? [outgoingAttachment] : undefined
     };
 
     // Add user message to current conversation
@@ -131,6 +208,7 @@ function App() {
     setAgentHistories(updatedHistories);
 
     setInputValue('');
+    setPendingAttachment(null);
     setIsLoading(true);
 
     try {
@@ -148,7 +226,14 @@ function App() {
         body: JSON.stringify({
           message: lastUserMessage,
           model: currentAgent.toLowerCase(),
-          temperature: 0.7
+          temperature: 0.7,
+          attachment: outgoingAttachment
+            ? {
+                name: outgoingAttachment.name,
+                content: outgoingAttachment.content || '',
+                mimeType: outgoingAttachment.mimeType
+              }
+            : undefined
         })
       });
 
@@ -209,17 +294,38 @@ function App() {
     }
   };
 
+  const handleClearConversations = () => {
+    const defaults = createDefaultHistories();
+    setAgentHistories(defaults);
+    setMessages(defaults[currentAgent]);
+  };
+
   console.log('NEXUS selected agent:', currentAgent);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-950 to-black text-white particle-bg">
+    <div className="h-screen flex flex-col overflow-hidden bg-gradient-to-br from-gray-950 to-black text-white particle-bg">
       {/* Scanline overlay for cyberpunk effect */}  
       <div className="scanline-overlay"></div>
       
-      <TopBar currentAgent={currentAgent as Agent} onAgentChange={handleAgentChange} />
+      <TopBar
+        currentAgent={currentAgent as Agent}
+        onAgentChange={handleAgentChange}
+        agentHistories={agentHistories}
+        isLoading={isLoading}
+        pipelineMode={pipelineMode}
+        onPipelineToggle={() => setPipelineMode((v) => !v)}
+      />
       
-      <div className="flex">
-        {currentAgent === 'FORGE' ? (
+      <div className="flex-1 min-h-0 flex">
+        {pipelineMode ? (
+          <div className="flex-1 min-w-0 flex flex-col p-6 overflow-hidden">
+            <AgentWorkflow
+              initialTask={pipelineTask}
+              onTaskConsumed={() => setPipelineTask('')}
+              autoSpeak={speakReplies}
+            />
+          </div>
+        ) : currentAgent === 'FORGE' ? (
           <>
             <ForgeSidebar />
             <ForgeFileViewer />
@@ -228,7 +334,14 @@ function App() {
           <PixelImageStudioSimple />
         ) : (
           <>
-            <LeftSidebar currentAgent={currentAgent} onAgentChange={handleAgentChange} />
+            <LeftSidebar
+              currentAgent={currentAgent}
+              onAgentChange={handleAgentChange}
+              onRunPipeline={(task) => {
+                setPipelineTask(task);
+                setPipelineMode(true);
+              }}
+            />
             <CentralWorkspace
               messages={messages}
               inputValue={inputValue}
@@ -236,8 +349,19 @@ function App() {
               onSendMessage={handleSendMessage}
               onKeyPress={handleKeyPress}
               isLoading={isLoading}
+              autoScroll={autoScroll}
+              autoSpeak={speakReplies}
+              attachment={pendingAttachment}
+              onAttachmentSelect={(att) => setPendingAttachment(att)}
+              onAttachmentClear={() => setPendingAttachment(null)}
             />
-            <RightSidebar />
+            <RightSidebar
+              autoScroll={autoScroll}
+              onAutoScrollChange={setAutoScroll}
+              onClearConversations={handleClearConversations}
+              speakReplies={speakReplies}
+              onSpeakRepliesChange={setSpeakReplies}
+            />
           </>
         )}
       </div>
