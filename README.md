@@ -32,7 +32,7 @@ Nexus Dashboard is a cyberpunk-themed command center application with multiple A
 Make sure you have a `.env` file in the project root with:
 ```
 OPEN_WEBUI_URL=http://127.0.0.1:3000
-OPEN_WEBUI_API_KEY=sk-04744b7fa16547168aa06d5c7b59b239
+OPEN_WEBUI_API_KEY=<your-rotated-api-key>
 PORT=3001
 ```
 

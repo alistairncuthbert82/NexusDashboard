@@ -4,11 +4,11 @@ import TopBar from './components/TopBar';
 import LeftSidebar from './components/LeftSidebar';
 import CentralWorkspace from './components/CentralWorkspace';
 import RightSidebar from './components/RightSidebar';
-import ForgeSidebar from './components/ForgeSidebar';
+import ForgeSidebar, { type ForgeFile } from './components/ForgeSidebar';
 import ForgeFileViewer from './components/ForgeFileViewer';
 import PixelImageStudioSimple from './components/PixelImageStudioSimple';
 import AgentWorkflow from './components/AgentWorkflow';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 type Agent = 'NEXUS' | 'ARCHITECT' | 'FORGE' | 'SENTINEL' | 'PIXEL';
 interface Attachment {
@@ -111,6 +111,9 @@ function App() {
   const [inputValue, setInputValue] = useState('');
   const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [forgeFile, setForgeFile] = useState<ForgeFile | null>(null);
+  /** Live AbortController for the in-flight chat request (Stop button). */
+  const abortControllerRef = useRef<AbortController | null>(null);
   const [autoScroll, setAutoScroll] = useState<boolean>(() => {
     try {
       const stored = localStorage.getItem(AUTO_SCROLL_KEY);
@@ -211,11 +214,40 @@ function App() {
     setPendingAttachment(null);
     setIsLoading(true);
 
+    // Placeholder agent reply — its content fills in token-by-token while
+    // streaming (or all at once if the server falls back to JSON).
+    const agentResponse: Message = {
+      id: (Date.now() + 1).toString(),
+      content: '',
+      sender: 'agent',
+      timestamp: new Date(),
+      agent: currentAgent as Agent
+    };
+    let streamedContent = '';
+
+    const pushConversation = (content: string) => {
+      const next = [...updatedMessages, { ...agentResponse, content }];
+      setMessages(next);
+      setAgentHistories((prev) => ({ ...prev, [currentAgent]: next }));
+    };
+
     try {
+      // Recent turns as context for the model (server appends the current message).
+      const historyPayload = messages
+        .filter((m) => m.content.trim().length > 0)
+        .slice(-20)
+        .map((m) => ({
+          role: m.sender === 'user' ? 'user' : 'assistant',
+          content: m.content
+        }));
+
       // Extract the last user message for the chat endpoint
       const lastUserMessage = updatedMessages
         .filter(msg => msg.sender === 'user')
         .pop()?.content || '';
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
       // Send request to proxy endpoint with correct format expected by backend
       const response = await fetch('/api/chat', {
@@ -227,6 +259,8 @@ function App() {
           message: lastUserMessage,
           model: currentAgent.toLowerCase(),
           temperature: 0.7,
+          history: historyPayload,
+          stream: true,
           attachment: outgoingAttachment
             ? {
                 name: outgoingAttachment.name,
@@ -234,57 +268,92 @@ function App() {
                 mimeType: outgoingAttachment.mimeType
               }
             : undefined
-        })
+        }),
+        signal: controller.signal
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const errBody = await response.json().catch(() => null);
+        throw new Error(errBody?.message || `HTTP error! status: ${response.status}`);
       }
 
-      const data = await response.json();
+      const contentType = response.headers.get('content-type') || '';
 
-      // Add AI response to conversation
-      const agentResponse: Message = {
-        id: (Date.now() + 1).toString(),
-        content: data.message || 'No response returned.',
-        sender: 'agent',
-        timestamp: new Date(),
-        agent: currentAgent as Agent
-      };
+      if (contentType.includes('application/json')) {
+        // Server fell back to a single JSON response (legacy mode).
+        if (!response.body) throw new Error('Empty response from server');
+        const data = await response.json();
+        streamedContent = data.message || 'No response returned.';
+        pushConversation(streamedContent);
+        return;
+      }
 
-      const finalMessages = [...updatedMessages, agentResponse];
-      setMessages(finalMessages);
+      if (!response.body) {
+        throw new Error('This browser does not support streaming responses.');
+      }
 
-      // Update the agent history with the new conversation
-      const finalHistories = {
-        ...updatedHistories,
-        [currentAgent]: finalMessages
-      };
-      setAgentHistories(finalHistories);
+      // ── Stream the reply: parse SSE `data:` lines, render tokens live ──
+      pushConversation('');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamError = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            continue; // ignore malformed frames
+          }
+          const record = parsed as { content?: string; error?: string };
+          if (typeof record.error === 'string') {
+            streamError = record.error;
+            continue;
+          }
+          if (typeof record.content === 'string') {
+            streamedContent += record.content;
+            pushConversation(streamedContent);
+          }
+        }
+      }
+
+      if (streamError) {
+        pushConversation(streamedContent ? `${streamedContent}\n\n⚠ ${streamError}` : streamError);
+      } else if (!streamedContent) {
+        pushConversation('No response returned.');
+      }
     } catch (error) {
-      console.error('Error sending message:', error);
-
-      // Add error message to conversation
-      const errorMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        content: 'Sorry, I encountered an error processing your request. Please try again.',
-        sender: 'agent',
-        timestamp: new Date(),
-        agent: currentAgent as Agent
-      };
-
-      const finalMessages = [...updatedMessages, errorMessage];
-      setMessages(finalMessages);
-
-      // Update the agent history with the error message
-      const finalHistories = {
-        ...updatedHistories,
-        [currentAgent]: finalMessages
-      };
-      setAgentHistories(finalHistories);
+      const isAbort = error instanceof Error && error.name === 'AbortError';
+      if (isAbort) {
+        // User pressed Stop: keep the partial reply if any tokens arrived.
+        if (streamedContent.length > 0) {
+          pushConversation(streamedContent);
+        } else {
+          pushConversation('Generation stopped.');
+        }
+      } else {
+        console.error('Error sending message:', error);
+        pushConversation('Sorry, I encountered an error processing your request. Please try again.');
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsLoading(false);
     }
+  };
+
+  const stopGeneration = () => {
+    abortControllerRef.current?.abort();
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -299,8 +368,6 @@ function App() {
     setAgentHistories(defaults);
     setMessages(defaults[currentAgent]);
   };
-
-  console.log('NEXUS selected agent:', currentAgent);
 
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-gradient-to-br from-gray-950 to-black text-white particle-bg">
@@ -327,8 +394,8 @@ function App() {
           </div>
         ) : currentAgent === 'FORGE' ? (
           <>
-            <ForgeSidebar />
-            <ForgeFileViewer />
+            <ForgeSidebar selectedFile={forgeFile} onSelectFile={setForgeFile} />
+            <ForgeFileViewer selectedFile={forgeFile} />
           </>
         ) : currentAgent === 'PIXEL' ? (
           <PixelImageStudioSimple />
@@ -347,6 +414,7 @@ function App() {
               inputValue={inputValue}
               setInputValue={setInputValue}
               onSendMessage={handleSendMessage}
+              onStopGeneration={stopGeneration}
               onKeyPress={handleKeyPress}
               isLoading={isLoading}
               autoScroll={autoScroll}

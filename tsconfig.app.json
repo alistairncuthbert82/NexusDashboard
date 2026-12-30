@@ -22,9 +22,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
-  "exclude": [
-    "src/App_fixed.tsx",
-    "src/RightSidebar.backup.tsx"
-  ]
+  "include": ["src"]
 }

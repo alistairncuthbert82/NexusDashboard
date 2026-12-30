@@ -77,7 +77,7 @@ const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebar
   };
 
   return (
-    <div className="w-64 bg-gray-900/50 backdrop-blur-sm border-r border-cyan-500/30 p-4 flex flex-col cyber-card alien-element">
+    <div className="w-64 bg-gray-900/50 backdrop-blur-sm border-r border-cyan-500/30 p-4 flex flex-col cyber-card">
       {/* Header */}
       <div className="mb-6">
         <h2 className="text-xl font-bold text-cyan-300 flex items-center">
@@ -93,7 +93,7 @@ const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebar
           <div 
             key={agent.id}
             onClick={() => handleAgentClick(agent.id)}
-            className={`bg-gray-800/50 border border-cyan-500/20 hover:border-cyan-500/50 transition-all duration-200 rounded-lg p-3 cursor-pointer cyber-card glow-border-hover ${
+            className={`bg-gray-800/50 border border-cyan-500/20 hover:border-cyan-500/50 transition-all duration-200 rounded-lg p-3 cursor-pointer cyber-card ${
               currentAgent.toLowerCase() === agent.id ? 'ring-2 ring-cyan-500/50' : ''
             }`}
           >

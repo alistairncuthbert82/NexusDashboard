@@ -21,6 +21,7 @@ services:
 
     volumes:
       - nexus-data:/app/data
+      - ./forge-workspace:/app/forge-workspace
 
     networks:
       - ai-agents
@@ -40,6 +41,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      args:
+        VITE_FORGE_API_TOKEN: ${VITE_FORGE_API_TOKEN}
 
     restart: unless-stopped
 

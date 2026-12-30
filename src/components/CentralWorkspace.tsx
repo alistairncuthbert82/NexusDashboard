@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
-import { Send, Plus, Trash2, Copy, Download, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
+import { Send, Plus, Trash2, Copy, Check, Download, Mic, MicOff, Volume2, VolumeX, Square } from 'lucide-react';
 import { useVoice } from '../hooks/useVoice';
+import MarkdownText from './MarkdownText';
 
 interface Attachment {
   name: string;
@@ -25,6 +26,8 @@ interface CentralWorkspaceProps {
   onSendMessage: () => void;
   onKeyPress: (e: React.KeyboardEvent) => void;
   isLoading: boolean;
+  /** Aborts the in-flight generation (Stop button). */
+  onStopGeneration?: () => void;
   autoScroll?: boolean;
   /** When true, new agent replies are read aloud automatically. */
   autoSpeak?: boolean;
@@ -41,6 +44,7 @@ const CentralWorkspace = ({
   onSendMessage, 
   onKeyPress,
   isLoading,
+  onStopGeneration,
   autoScroll = true,
   autoSpeak = false,
   attachment = null,
@@ -80,6 +84,14 @@ const CentralWorkspace = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [draftCopied, setDraftCopied] = useState(false);
+
+  // While a reply is streaming, the newest agent message receives tokens live.
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const streamingId =
+    isLoading && lastMessage && lastMessage.sender === 'agent' ? lastMessage.id : null;
+  const showTypingDots =
+    isLoading && !(lastMessage && lastMessage.sender === 'agent' && lastMessage.content);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -141,6 +153,25 @@ const CentralWorkspace = ({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopyDraft = async () => {
+    const text = inputValue;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setDraftCopied(true);
+      window.setTimeout(() => setDraftCopied(false), 1500);
+    } catch {
+      setUploadError('Unable to copy the message draft to the clipboard.');
+    }
+  };
+
+  const handleClearDraft = () => {
+    setInputValue('');
+    onAttachmentClear?.();
+    setUploadError(null);
+    setDraftCopied(false);
   };
 
   // Auto-speak the newest agent reply when enabled.
@@ -228,7 +259,19 @@ const CentralWorkspace = ({
                   </button>
                 </div>
               )}
-              <div className="whitespace-pre-wrap">{message.content}</div>
+              {message.sender === 'user' ? (
+                <div className="whitespace-pre-wrap">{message.content}</div>
+              ) : (
+                <>
+                  <MarkdownText text={message.content} />
+                  {message.id === streamingId && (
+                    <span
+                      className="inline-block w-2 h-4 ml-1 align-middle bg-cyan-400 animate-pulse"
+                      aria-label="streaming"
+                    />
+                  )}
+                </>
+              )}
               {message.attachments && message.attachments.length > 0 && (
                 <div className="mt-2 flex flex-col gap-1">
                   {message.attachments.map((att, i) => (
@@ -253,7 +296,7 @@ const CentralWorkspace = ({
             </div>
           </div>
         ))}
-        {isLoading && (
+        {showTypingDots && (
           <div className="flex justify-start">
             <div className="max-w-3xl px-4 py-3 rounded-lg bg-gray-800/50 border border-gray-700/50 text-gray-100">
               <div className="flex space-x-2">
@@ -309,10 +352,20 @@ const CentralWorkspace = ({
               rows={2}
             />
             <div className="absolute right-3 bottom-3 flex space-x-1">
-              <button className="p-1 rounded hover:bg-gray-700/50 transition-colors">
-                <Copy className="w-4 h-4" />
+              <button
+                className="p-1 rounded hover:bg-gray-700/50 transition-colors"
+                onClick={handleCopyDraft}
+                title="Copy the message draft"
+                aria-label="Copy the message draft"
+              >
+                {draftCopied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
               </button>
-              <button className="p-1 rounded hover:bg-gray-700/50 transition-colors">
+              <button
+                className="p-1 rounded hover:bg-gray-700/50 transition-colors"
+                onClick={handleClearDraft}
+                title="Clear the message draft"
+                aria-label="Clear the message draft"
+              >
                 <Trash2 className="w-4 h-4" />
               </button>
             </div>
@@ -328,13 +381,24 @@ const CentralWorkspace = ({
           >
             {voice.listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
-          <button
-            onClick={onSendMessage}
-            disabled={isLoading || (!inputValue.trim() && !attachment)}
-            className="p-3 bg-gradient-to-r from-cyan-500 to-purple-500 rounded-lg hover:from-cyan-600 hover:to-purple-600 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
-          >
-            <Send className="w-5 h-5" />
-          </button>
+          {isLoading ? (
+            <button
+              onClick={onStopGeneration}
+              title="Stop generating"
+              aria-label="Stop generating"
+              className="p-3 bg-red-500/20 border border-red-500/60 rounded-lg text-red-300 hover:bg-red-500/30 transition-all duration-200 flex items-center justify-center"
+            >
+              <Square className="w-4 h-4 fill-current" />
+            </button>
+          ) : (
+            <button
+              onClick={onSendMessage}
+              disabled={!inputValue.trim() && !attachment}
+              className="p-3 bg-gradient-to-r from-cyan-500 to-purple-500 rounded-lg hover:from-cyan-600 hover:to-purple-600 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
+            >
+              <Send className="w-5 h-5" />
+            </button>
+          )}
         </div>
       </div>
     </div>

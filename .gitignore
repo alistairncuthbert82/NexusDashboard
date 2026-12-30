@@ -39,6 +39,9 @@ dist-ssr
 *.sqlite3
 *.sqlite-*
 
+# FORGE workspace — user-created projects/files; never commit contents
+forge-workspace/
+
 # Generated images
 pixel-test.png
 generated-images/

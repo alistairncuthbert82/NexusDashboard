@@ -1,9 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,20 +19,121 @@ const port = process.env.PORT ? Number(process.env.PORT) : 3001;
 app.use(express.json({ limit: '16mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// FORGE endpoints disabled until secure authentication is implemented
-const forgeAuthMiddleware = (_req, res, _next) => {
-  return res.status(403).json({
-    error: 'FORGE API disabled',
-    message: 'Secure authentication is not configured'
+// FORGE endpoints: opt-in bearer-token authentication (read-only).
+// - If FORGE_API_TOKEN is NOT set, the endpoints stay disabled (403) — the secure default.
+// - If FORGE_API_TOKEN IS set, a request must present the same token via either
+//       Authorization: Bearer <token>
+//       x-forge-token: <token>
+// The comparison is timing-safe so a wrong guess never leaks how many characters matched.
+const FORGE_API_TOKEN = process.env.FORGE_API_TOKEN;
+
+function safeTokenMatch(presented, expected) {
+  const a = Buffer.from(String(presented));
+  const b = Buffer.from(String(expected));
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+const forgeAuthMiddleware = (req, res, next) => {
+  // Secure default: no token configured => the Forge API stays off.
+  if (!FORGE_API_TOKEN) {
+    return res.status(403).json({
+      error: 'FORGE API disabled',
+      message: 'Secure authentication is not configured'
+    });
+  }
+
+  const authHeader = req.headers['authorization'];
+  let presented = null;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    presented = authHeader.slice('Bearer '.length).trim();
+  } else if (typeof req.headers['x-forge-token'] === 'string') {
+    presented = req.headers['x-forge-token'];
+  }
+
+  if (presented && safeTokenMatch(presented, FORGE_API_TOKEN)) {
+    return next();
+  }
+
+  return res.status(401).json({
+    error: 'Unauthorized',
+    message: 'A valid FORGE API token is required (Authorization: Bearer <token>)'
   });
 };
 
 // Security constants
-const FORGE_WORKSPACE = './forge-workspace'; // Changed from '/home/user' to local directory
+// Anchored to the project root (server/.. ) so it works regardless of the process CWD.
+const FORGE_WORKSPACE = path.resolve(__dirname, '..', 'forge-workspace');
 const MAX_FILE_SIZE = 1024 * 1024; // 1MB limit
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10 MB limit for PIXEL image uploads (kept separate from FORGE's MAX_FILE_SIZE)
 const ALLOWED_EXTENSIONS = ['.cs', '.json', '.md', '.txt', '.config', '.xml', '.yml', '.yaml', '.sh', '.py', '.js', '.ts', '.html', '.css'];
 const OPEN_WEBUI_BASE_URL = process.env.OPEN_WEBUI_URL;
+
+// Per-agent system prompts. The client sends the agent name as the "model"
+// field (NEXUS/ARCHITECT/FORGE/SENTINEL/PIXEL), so we key prompts by it and
+// inject them as the first message of the conversation.
+const AGENT_PROMPTS = {
+  nexus: [
+    'You are NEXUS, the central orchestrator of the NexusDashboard command centre.',
+    'You coordinate a team of specialist agents: ARCHITECT (system design), FORGE (engineering & code),',
+    'SENTINEL (security) and PIXEL (image generation).',
+    'Answer concisely with a calm, authoritative command-voice. When a request is better handled by a',
+    'specialist, say which agent to switch to and why. Use Markdown (headings, lists, code blocks) to keep',
+    'long answers scannable.'
+  ].join(' '),
+  architect: [
+    'You are ARCHITECT, the systems-design specialist of the NexusDashboard command centre.',
+    'You turn vague ideas into concrete technical architecture: components, data flow, APIs, trade-offs and',
+    'implementation plans. Be specific and opinionated, and always consider performance, security and',
+    'operational cost. Use Markdown with numbered steps for plans and code blocks for schemas or diagrams.'
+  ].join(' '),
+  forge: [
+    'You are FORGE, the engineering specialist of the NexusDashboard command centre.',
+    'You write clean, production-ready code with complete, runnable examples — no placeholders, no TODOs.',
+    'Explain key decisions briefly, then show the code. Prefer explicit, well-structured implementations and',
+    'flag edge cases, errors and security concerns. Use Markdown code blocks with the language tagged.'
+  ].join(' '),
+  sentinel: [
+    'You are SENTINEL, the security specialist of the NexusDashboard command centre.',
+    'You review code, configurations and system designs for vulnerabilities (injection, auth flaws, secrets',
+    'leakage, insecure defaults) and explain how to fix them with hardened, concrete examples.',
+    'Rank findings by severity (Critical / High / Medium / Low) and cite the exact lines or settings at risk.',
+    'Use Markdown with code blocks for before/after snippets.'
+  ].join(' '),
+  pixel: [
+    'You are PIXEL, the image-creation specialist of the NexusDashboard command centre.',
+    'Your job is prompt craft: help the user write vivid, well-structured image prompts (subject, style,',
+    'lighting, composition, aspect, mood) and critique weak ones. You can also answer questions about image',
+    'generation models, styles and techniques. Keep replies tight and practical, in Markdown where useful.'
+  ].join(' ')
+};
+
+const HISTORY_LIMIT = 20;           // max turns of context forwarded upstream
+const HISTORY_CONTENT_LIMIT = 100_000; // per-message char cap to keep payloads bounded
+
+// Sanitize client-supplied history: only well-formed user/assistant turns,
+// newest ones win, oversized content is clipped.
+function sanitizeHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const cleaned = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === 'object' &&
+      (item.role === 'user' || item.role === 'assistant') &&
+      typeof item.content === 'string' &&
+      item.content.trim().length > 0
+    ) {
+      cleaned.push({
+        role: item.role,
+        content: item.content.length > HISTORY_CONTENT_LIMIT
+          ? item.content.slice(0, HISTORY_CONTENT_LIMIT)
+          : item.content
+      });
+    }
+  }
+  return cleaned.slice(-HISTORY_LIMIT);
+}
 
 // PIXEL Image Studio persistence: SQLite database (node:sqlite)
 // Stored on the Docker volume mounted at /app/data so image history survives restarts.
@@ -101,25 +203,24 @@ const stmtListImages = imageDb.prepare(
 );
 const stmtDeleteImage = imageDb.prepare('DELETE FROM generated_images WHERE id = ?');
 
-// Helper function to validate file path (prevent directory traversal)
-function isValidPath(filePath) {
-    // For development purposes, we'll allow access to the workspace directory
-    // In a real environment, you'd have stricter validation
-    try {
-        const normalizedPath = path.normalize(filePath);
-        const workspacePath = path.resolve(FORGE_WORKSPACE);
-        
-        // Allow paths that are within our workspace or valid relative paths
-        if (normalizedPath.startsWith(workspacePath)) {
-            return true;
-        }
-        
-        // For development, also allow relative paths to be valid
-        if (!filePath.includes('..')) {
-            return true;
-        }
-        
+// Helper function to validate file path (prevent directory traversal).
+// The requested path must resolve to the FORGE workspace root or a path
+// strictly inside it. Uses path.relative() so the check is correct on both
+// Windows and Linux, is not fooled by string-prefix collisions (e.g. a sibling
+// directory named "forge-workspace-evil"), and rejects absolute paths outside
+// the workspace (e.g. /etc/passwd or C:\Windows\...) even when they contain no
+// ".." segments.
+function isValidPath(requestedPath) {
+    if (typeof requestedPath !== 'string' || requestedPath.length === 0) {
         return false;
+    }
+    try {
+        const workspacePath = path.resolve(FORGE_WORKSPACE);
+        const resolved = path.resolve(requestedPath);
+        const rel = path.relative(workspacePath, resolved);
+        // Allow the workspace root itself, or anything strictly inside it.
+        // A relative path starting with ".." (or an absolute one) is outside.
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
     } catch (error) {
         console.error('Path validation error:', error);
         return false;
@@ -135,11 +236,6 @@ function isAllowedExtension(filename) {
 // Helper function to validate file size
 function isValidFileSize(size) {
     return size <= MAX_FILE_SIZE;
-}
-
-// Helper function to generate unique image ID
-function generateImageId() {
-    return 'img_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
 }
 
 // Health check endpoint
@@ -527,17 +623,32 @@ app.post('/api/images/upload', async (req, res) => {
 });
 
 // POST /api/chat - Handle chat messages (forwarding to Open WebUI)
+//
+// Two modes:
+//  - stream: false (default) → single JSON response (legacy, used by AgentWorkflow)
+//  - stream: true → Server-Sent Events; each upstream token delta is relayed as
+//    `data: {"content":"..."}` and the stream ends with `data: [DONE]`.
+//
+// Body may include: message (required), history [{role, content}], model (agent
+// name → system prompt), attachment {name, content, mimeType}, stream.
+// Client disconnect (Stop button / tab close) aborts the upstream request.
 app.post('/api/chat', async (req, res) => {
-    try {
-        // Validate request body
-        const { message, model = "nexus", temperature = 0.7, attachment } = req.body;
-        
-        if (!message) {
-            return res.status(400).json({ 
-                error: 'Bad Request',
-                message: 'Message is required'
-            });
-        }
+    const { message, model = "nexus", temperature = 0.7, attachment, history, stream = false } = req.body;
+
+    if (!message) {
+        return res.status(400).json({
+            error: 'Bad Request',
+            message: 'Message is required'
+        });
+    }
+
+    // Abort the upstream call as soon as the client goes away (Stop button or
+    // tab close). 'close' on the REQUEST also fires right after the body is
+    // read, so we watch the RESPONSE and only abort when it never completed.
+    const upstreamController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) upstreamController.abort();
+    });
 
         // Fold an attached file's text content into the prompt so the model
         // can see it. Only non-empty text content is forwarded; oversized
@@ -558,48 +669,138 @@ app.post('/api/chat', async (req, res) => {
             finalMessage = `${message}\n\n[Attached file: ${attachment.name}]\n${content}${truncated}`;
         }
 
-        // Forward request to Open WebUI
-        const openWebUIUrl = `${OPEN_WEBUI_BASE_URL}/api/chat/completions`;
-        
-        const response = await fetch(openWebUIUrl, {
+    // Assemble the conversation: system prompt → sanitized history → current turn.
+    const agentKey = String(model).toLowerCase();
+    const messages = [];
+    const systemPrompt = AGENT_PROMPTS[agentKey];
+    if (systemPrompt) {
+        messages.push({ role: 'system', content: systemPrompt });
+    }
+    messages.push(...sanitizeHistory(history));
+    messages.push({ role: 'user', content: finalMessage });
+
+    const openWebUIUrl = `${OPEN_WEBUI_BASE_URL}/api/chat/completions`;
+    const upstreamHeaders = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${process.env.OPEN_WEBUI_API_KEY || ''}`
+    };
+
+    let response;
+    try {
+        response = await fetch(openWebUIUrl, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${process.env.OPEN_WEBUI_API_KEY || ''}`
-            },
+            headers: upstreamHeaders,
             body: JSON.stringify({
                 model,
                 temperature,
-                messages: [{ role: 'user', content: finalMessage }]
-            })
+                messages,
+                stream: Boolean(stream)
+            }),
+            signal: upstreamController.signal
         });
+    } catch (error) {
+        if (upstreamController.signal.aborted) {
+            console.log('[CHAT] Aborted upstream request (client disconnected)');
+            return;
+        }
+        console.error('Error reaching Open WebUI:', error);
+        return res.status(502).json({
+            error: 'Upstream Unreachable',
+            message: 'Could not reach the chat service'
+        });
+    }
 
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            return res.status(response.status).json({
-                error: 'Open WebUI Error',
-                message: errorData.message || `Failed to get chat response: ${response.statusText}`,
-                status: response.status
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        return res.status(response.status).json({
+            error: 'Open WebUI Error',
+            message: errorData.message || `Failed to get chat response: ${response.statusText}`,
+            status: response.status
+        });
+    }
+
+    if (!stream) {
+        try {
+            const data = await response.json();
+            const processedData = {
+                id: `chat_${Date.now()}`,
+                message: data.choices?.[0]?.message?.content || "No response from chat service",
+                model: model,
+                timestamp: new Date().toISOString()
+            };
+            return res.status(200).json(processedData);
+        } catch (error) {
+            console.error('Error processing chat response:', error);
+            return res.status(500).json({
+                error: 'Internal Server Error',
+                message: error.message
             });
         }
+    }
 
-        const data = await response.json();
-        
-        // Process the response from Open WebUI
-        const processedData = {
-            id: `chat_${Date.now()}`,
-            message: data.choices?.[0]?.message?.content || "No response from chat service",
-            model: model,
-            timestamp: new Date().toISOString()
-        };
-        
-        res.status(200).json(processedData);
+    // ── Streaming mode: relay upstream SSE deltas as `data: {"content":...}` ──
+    res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
+    });
+    res.write(': nexus stream open\n\n');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let closed = false;
+
+    const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        try { reader.cancel().catch(() => {}); } catch { /* noop */ }
+        try { res.end(); } catch { /* noop */ }
+    };
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            let newlineIndex;
+            while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+                const line = buffer.slice(0, newlineIndex).trim();
+                buffer = buffer.slice(newlineIndex + 1);
+
+                if (!line.startsWith('data:')) continue;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === '[DONE]') continue;
+
+                let parsed;
+                try {
+                    parsed = JSON.parse(payload);
+                } catch {
+                    continue; // keep-alives or malformed frames — ignore
+                }
+
+                const delta = parsed.choices?.[0]?.delta?.content;
+                if (typeof delta === 'string' && delta.length > 0) {
+                    if (upstreamController.signal.aborted) {
+                        closeStream();
+                        return;
+                    }
+                    res.write(`data: ${JSON.stringify({ content: delta })}\n\n`);
+                }
+            }
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
     } catch (error) {
-        console.error('Error in /api/chat endpoint:', error);
-        res.status(500).json({ 
-            error: 'Internal Server Error',
-            message: error.message 
-        });
+        console.error('Error streaming chat response:', error);
+        if (!upstreamController.signal.aborted) {
+            try {
+                res.write(`data: ${JSON.stringify({ error: 'The chat stream was interrupted. Please try again.' })}\n\n`);
+            } catch { /* connection already gone */ }
+        }
+        closeStream();
     }
 });
 

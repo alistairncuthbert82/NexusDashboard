@@ -1,0 +1,20 @@
+# Normalize text line endings to LF in the repository (cross-platform + Docker).
+# Local working copies follow each developer's core.autocrlf setting, so no
+# spurious line-ending churn shows up in diffs.
+* text=auto
+
+# Explicitly mark binaries so they are never line-ending-normalized or diffed
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.mp4 binary
+*.webm binary
+*.db binary
+*.sqlite binary
