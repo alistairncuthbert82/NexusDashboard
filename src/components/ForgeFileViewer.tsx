@@ -1,7 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ForgeFile } from './ForgeSidebar';
 import { forgeFetch } from './forgeApi';
+
+// highlight.js: core + a small set of languages for real syntax highlighting.
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import json from 'highlight.js/lib/languages/json';
+import css from 'highlight.js/lib/languages/css';
+import xml from 'highlight.js/lib/languages/xml';
+import csharp from 'highlight.js/lib/languages/csharp';
+import bash from 'highlight.js/lib/languages/bash';
+import python from 'highlight.js/lib/languages/python';
+import go from 'highlight.js/lib/languages/go';
+import yaml from 'highlight.js/lib/languages/yaml';
+import 'highlight.js/styles/atom-one-dark.css';
 import './ForgeFileViewer.css';
+
+// Register only the languages we render (keeps the bundle far smaller than hljs.full).
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('css', css);
+hljs.registerLanguage('xml', xml);
+hljs.registerLanguage('csharp', csharp);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('go', go);
+hljs.registerLanguage('yaml', yaml);
 
 interface ForgeFileViewerProps {
   selectedFile: ForgeFile | null;
@@ -11,6 +37,7 @@ const ForgeFileViewer: React.FC<ForgeFileViewerProps> = ({ selectedFile }) => {
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const codeRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -56,6 +83,13 @@ const ForgeFileViewer: React.FC<ForgeFileViewerProps> = ({ selectedFile }) => {
     };
   }, [selectedFile]);
 
+  // Re-highlight the code block whenever its content changes (and on first render).
+  useEffect(() => {
+    if (codeRef.current) {
+      hljs.highlightElement(codeRef.current);
+    }
+  }, [content]);
+
   return (
     <div className="forge-file-viewer">
       <div className="viewer-header">
@@ -77,7 +111,7 @@ const ForgeFileViewer: React.FC<ForgeFileViewerProps> = ({ selectedFile }) => {
 
       {selectedFile && !loading && !error && (
         <div className="file-content-container">
-          <pre className="file-content">{content ?? ''}</pre>
+          <pre className="file-content" ref={codeRef}>{content ?? ''}</pre>
         </div>
       )}
     </div>

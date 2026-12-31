@@ -252,6 +252,7 @@ const TopBar = ({ currentAgent, onAgentChange, agentHistories, isLoading = false
           <button
             key={agent.id}
             onClick={() => onAgentChange(agent.id)}
+            aria-current={currentAgent === agent.name ? 'true' : undefined}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
               currentAgent === agent.name
                 ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-cyan-500/30 text-cyan-300'

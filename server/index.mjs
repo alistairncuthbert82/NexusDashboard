@@ -2,7 +2,10 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import compression from 'compression';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -18,6 +21,53 @@ const port = process.env.PORT ? Number(process.env.PORT) : 3001;
 // so a 10 MB image (~13.3 MB base64) fits within this cap.
 app.use(express.json({ limit: '16mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+// ── Security & hardening ───────────────────────────────────────────────
+// Trust the single reverse-proxy hop (nginx / Vite dev proxy) so req.ip
+// reflects the real client, not the proxy address.
+app.set('trust proxy', 1);
+
+// Sensible security headers. The SPA (served by nginx) carries its own CSP;
+// the API only returns JSON/binary, so disable CSP + COOP here to avoid side
+// effects, and allow cross-origin access to API responses.
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+
+// Gzip JSON/text responses (skip when the client already wants identity).
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers['x-no-compression']) return false;
+      return compression.filter(req, res);
+    },
+  })
+);
+
+// Global rate limit across the whole /api surface (Docker Desktop + health
+// probes also hit this, so keep it generous), plus a stricter limit on the
+// expensive image/chat endpoints.
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  // Health probes should never count against the request budget.
+  skip: (req) => req.originalUrl === '/api/health',
+  message: { error: 'Too many requests — please try again later.' },
+});
+const sensitiveLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'This endpoint is rate-limited. Please slow down.' },
+});
+app.use('/api', apiLimiter);
 
 // FORGE endpoints: opt-in bearer-token authentication (read-only).
 // - If FORGE_API_TOKEN is NOT set, the endpoints stay disabled (403) — the secure default.
@@ -330,7 +380,7 @@ app.get('/api/models', (req, res) => {
 });
 
 // POST /api/images/generate - Generate image from prompt (forwarding to Open WebUI)
-app.post('/api/images/generate', async (req, res) => {
+app.post('/api/images/generate', sensitiveLimiter, async (req, res) => {
     try {
         // Validate request body
         const { prompt } = req.body;
@@ -570,7 +620,7 @@ app.delete('/api/images/:id', async (req, res) => {
 
 // POST /api/images/upload — accept a raw image (base64) from the browser,
 // store it on disk, and record it in SQLite as source='local'.
-app.post('/api/images/upload', async (req, res) => {
+app.post('/api/images/upload', sensitiveLimiter, async (req, res) => {
   try {
     const { filename = 'image.png', mimeType = 'image/png', dataBase64 = '' } = req.body || {};
 
@@ -632,7 +682,7 @@ app.post('/api/images/upload', async (req, res) => {
 // Body may include: message (required), history [{role, content}], model (agent
 // name → system prompt), attachment {name, content, mimeType}, stream.
 // Client disconnect (Stop button / tab close) aborts the upstream request.
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', sensitiveLimiter, async (req, res) => {
     const { message, model = "nexus", temperature = 0.7, attachment, history, stream = false } = req.body;
 
     if (!message) {
@@ -1004,8 +1054,59 @@ app.get('/api/forge/file', forgeAuthMiddleware, async (req, res) => {
     }
 });
 
-app.listen(port, () => {
-    console.log(`Nexus Dashboard API server running at http://localhost:${port}`);
+// ── 404 + centralized error handling ───────────────────────────────────
+// Unknown routes (anything not matched above) → a clean JSON 404.
+app.use((req, res) => {
+  res.status(404).json({ error: `Not found: ${req.method} ${req.path}` });
 });
+
+// Central error handler. In Express 5, rejected promises from async handlers
+// are forwarded here — the one place to shape error responses and avoid
+// leaking stack traces to clients.
+app.use((err, req, res, _next) => {
+  if (err instanceof SyntaxError && 'body' in err) {
+    res.status(400).json({ error: 'Invalid JSON body.' });
+    return;
+  }
+  const status = Number.isInteger(err.status) ? err.status : 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({
+    error: status >= 500 ? 'Internal server error.' : err.message || 'Error',
+  });
+});
+
+// ── Startup / graceful shutdown ─────────────────────────────────────────
+// Only bind the port when run directly (`node server/index.mjs`). When
+// imported as a module (e.g. in tests) we skip listen() and just export app.
+const isMain =
+  typeof process.argv[1] === 'string' &&
+  pathToFileURL(process.argv[1]).href === import.meta.url;
+
+if (isMain) {
+  const server = app.listen(port, () => {
+    console.log(`Nexus Dashboard API server running at http://localhost:${port}`);
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n${signal} received — shutting down gracefully…`);
+    server.close(() => {
+      try {
+        imageDb.close();
+      } catch {
+        /* already closed */
+      }
+      console.log('Drained connections and closed the database. Bye.');
+      process.exit(0);
+    });
+    // Hard exit if connections refuse to drain.
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
 
 export default app;

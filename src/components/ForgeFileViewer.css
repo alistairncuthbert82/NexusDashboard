@@ -61,34 +61,8 @@
   padding: 0;
 }
 
-/* Syntax highlighting simulation */
-.language-javascript {
-  color: #f8f8f2;
-}
-
-.language-typescript {
-  color: #f8f8f2;
-}
-
-.language-css {
-  color: #f8f8f2;
-}
-
-.language-html {
-  color: #f8f8f2;
-}
-
-.language-json {
-  color: #f8f8f2;
-}
-
-.language-csharp {
-  color: #f8f8f2;
-}
-
-.language-text {
-  color: #f8f8f2;
-}
+/* Syntax highlighting is handled by highlight.js (atom-one-dark theme);
+   the token colors come from highlight.js/styles/atom-one-dark.css. */
 
 .loading, .error, .no-content {
   padding: 16px;
