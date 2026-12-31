@@ -6,15 +6,24 @@
 }
 
 body {
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-  background-color: #0a0a14;
-  color: #e0e0ff;
+  font-family: 'Share Tech Mono', 'JetBrains Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
+  background-color: #030a05;
+  color: #b8ffd0;
   height: 100vh;
   overflow: hidden;
   position: relative;
 }
 
-/* Scanline overlay effect - static version for dark theme */
+/* Green grid backdrop for the app root (`particle-bg`) */
+.particle-bg {
+  background-color: #030a05;
+  background-image:
+    linear-gradient(rgba(0, 255, 65, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 255, 65, 0.05) 1px, transparent 1px);
+  background-size: 34px 34px;
+}
+
+/* Scanline overlay effect - green-tinted static lines for the terminal theme */
 .scanline-overlay {
   position: fixed;
   top: 0;
@@ -22,7 +31,7 @@ body {
   width: 100%;
   height: 100%;
   background: linear-gradient(
-    rgba(0, 242, 254, 0.05) 50%,
+    rgba(0, 255, 65, 0.05) 50%,
     transparent 50%
   );
   background-size: 100% 4px;
@@ -36,4 +45,91 @@ body {
   flex-direction: column;
   position: relative;
   overflow: hidden;
+}
+
+/* ── Reduced motion / CRT off ─────────────────────────────────────────────
+   Toggled by the "CRT / reduced motion" switch in the right sidebar (App
+   adds .reduced-motion to <html>). Hides the scanline overlay and kills all
+   decorative animation and transitions for accessibility. */
+.reduced-motion .scanline-overlay {
+  display: none;
+}
+
+.reduced-motion .particle-bg {
+  background-image: none;
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* ── Code blocks in agent markdown (MarkdownText) ────────────────────────── */
+.code-block {
+  margin: 0.75rem 0;
+  border: 1px solid var(--agent-accent-border, rgba(0, 255, 65, 0.25));
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background: #050b07;
+}
+
+.code-block__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--agent-accent-glow, rgba(0, 255, 65, 0.07));
+  border-bottom: 1px solid var(--agent-accent-border, rgba(0, 255, 65, 0.18));
+}
+
+.code-block__lang {
+  font-size: 0.65rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #5f8a6b;
+}
+
+.code-block__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: inherit;
+  font-size: 0.7rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--agent-accent-border, rgba(0, 255, 65, 0.25));
+  background: transparent;
+  color: #9fe8b5;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.code-block__copy:hover {
+  background: var(--agent-accent-glow, rgba(0, 255, 65, 0.12));
+  color: #d7ffe3;
+}
+
+.code-block__copy--copied {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.5);
+}
+
+.code-block pre {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+}
+
+.code-block pre code {
+  font-family: 'JetBrains Mono', 'Fira Code', 'Share Tech Mono', 'Consolas', monospace;
+  font-size: 0.82rem;
+  line-height: 1.6;
+  background: transparent;
+  padding: 0;
+  color: #d7ffe3;
 }

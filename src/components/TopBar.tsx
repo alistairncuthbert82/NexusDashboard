@@ -267,7 +267,7 @@ const TopBar = ({ currentAgent, onAgentChange, agentHistories, isLoading = false
             onClick={onPipelineToggle}
             className={`ml-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2 ${
               pipelineMode
-                ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-purple-500/50 text-purple-300 shadow-[0_0_12px_rgba(168,85,247,0.25)]'
+                ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-purple-500/50 text-purple-300 shadow-[0_0_12px_rgba(0,255,163,0.25)]'
                 : 'hover:bg-gray-800/50 text-gray-300 border border-transparent'
             }`}
             title="Toggle the ARCHITECT → FORGE → SENTINEL pipeline"

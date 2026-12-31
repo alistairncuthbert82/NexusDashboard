@@ -1,6 +1,6 @@
 # Nexus Dashboard
 
-Nexus Dashboard is a cyberpunk-themed command center application with multiple AI agents (NEXUS, ARCHITECT, FORGE, SENTINEL, PIXEL).
+Nexus Dashboard is a terminal/hacker-themed command center application with multiple AI agents (NEXUS, ARCHITECT, FORGE, SENTINEL, PIXEL).
 
 ## Getting Started
 
@@ -73,7 +73,7 @@ The proxy forwards requests from `http://localhost:5173/api` to `http://localhos
 - `forge-workspace/` - FORGE Development Studio workspace directory
 
 ## Features
-- Cyberpunk-themed UI with neon effects
+- Terminal/hacker-themed UI with phosphor-glow effects
 - Multi-agent chat interface (NEXUS, ARCHITECT, FORGE, SENTINEL, PIXEL)
 - FORGE Development Studio for code editing
 - Pixel image generation and editing

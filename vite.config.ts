@@ -17,6 +17,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:8765',
         changeOrigin: true,
       },
+      // System telemetry (cpu / memory / disk) from the same service
+      '/system': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+      },
     },
   },
 
@@ -25,6 +30,11 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: false,
+    // Vitest runs the frontend component tests (DOM/jsdom). The Node-native
+    // scripts under server/** (e.g. server/workflows/*.test.mjs) call
+    // process.exit and are meant to be run via `node --test`, so keep them out
+    // of vitest's default *.test.mjs glob (their checks all pass under node).
+    exclude: ['**/node_modules/**', '**/dist/**', 'server/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov', 'html'],

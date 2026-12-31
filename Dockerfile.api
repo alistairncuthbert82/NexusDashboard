@@ -3,7 +3,8 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
-COPY server/index.mjs ./server/index.mjs
+COPY server/ ./server/
+RUN find ./server -name '*.test.mjs' -delete
 USER node
 EXPOSE 3001
 CMD ["node", "server/index.mjs"]

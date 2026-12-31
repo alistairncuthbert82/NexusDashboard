@@ -31,8 +31,18 @@ type Message = {
 const STORAGE_KEY = 'nexus-chat-histories-v1';
 const AUTO_SCROLL_KEY = 'nexus-auto-scroll-v1';
 const SPEAK_REPLIES_KEY = 'nexus-speak-replies-v1';
+const CRT_KEY = 'nexus-crt-v1';
 
 const AGENT_KEYS: Agent[] = ['NEXUS', 'ARCHITECT', 'FORGE', 'SENTINEL', 'PIXEL'];
+
+/** Per-agent accent colors — applied as `--agent-accent` on the app root. */
+const AGENT_ACCENTS: Record<Agent, string> = {
+  NEXUS: '#00ff41',
+  ARCHITECT: '#00e5ff',
+  FORGE: '#ffb300',
+  SENTINEL: '#ff2a5a',
+  PIXEL: '#c084fc'
+};
 
 const createDefaultHistories = (): Record<Agent, Message[]> => ({
   NEXUS: [
@@ -143,6 +153,29 @@ function App() {
 
   const [pipelineMode, setPipelineMode] = useState(false);
   const [pipelineTask, setPipelineTask] = useState('');
+  const [crtEnabled, setCrtEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(CRT_KEY);
+      return stored !== null ? stored === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  // CRT / reduced-motion preference: toggles the .reduced-motion class on <html>
+  // (kills scanlines, grid animation and all transitions — see App.css).
+  useEffect(() => {
+    try {
+      localStorage.setItem(CRT_KEY, String(crtEnabled));
+    } catch (error) {
+      console.error('Failed to save CRT preference:', error);
+    }
+    const root = document.documentElement;
+    if (crtEnabled) root.classList.remove('reduced-motion');
+    else root.classList.add('reduced-motion');
+    return () => root.classList.remove('reduced-motion');
+  }, [crtEnabled]);
+
   const [speakReplies, setSpeakReplies] = useState<boolean>(() => {
     try {
       const stored = localStorage.getItem(SPEAK_REPLIES_KEY);
@@ -177,6 +210,47 @@ function App() {
       setMessages(agentHistories[agent]);
     }
   };
+
+  // Keep a ref to the latest agent-switch handler so the global keydown
+  // listener (registered once) never sees a stale closure over histories.
+  const handleAgentChangeRef = useRef(handleAgentChange);
+  useEffect(() => {
+    handleAgentChangeRef.current = handleAgentChange;
+  });
+
+  // Global keyboard shortcuts:
+  //   1-5  switch agent · /  focus chat input · Esc  abort generation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        !!target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if (isTyping) {
+        // Only allow Esc (abort) while typing; don't hijack digits or "/".
+        if (e.key === 'Escape') abortControllerRef.current?.abort();
+        return;
+      }
+
+      if (e.key >= '1' && e.key <= '5') {
+        e.preventDefault();
+        const agent = AGENT_KEYS[Number(e.key) - 1];
+        if (agent) handleAgentChangeRef.current(agent.toLowerCase());
+      } else if (e.key === '/') {
+        e.preventDefault();
+        const input = document.querySelector<HTMLElement>('[data-chat-input]');
+        if (input) {
+          input.focus();
+          (input as HTMLTextAreaElement).select?.();
+        }
+      } else if (e.key === 'Escape') {
+        abortControllerRef.current?.abort();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const handleSendMessage = async () => {
     if ((!inputValue.trim() && !pendingAttachment) || isLoading) return;
@@ -370,8 +444,17 @@ function App() {
   };
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-gradient-to-br from-gray-950 to-black text-white particle-bg">
-      {/* Scanline overlay for cyberpunk effect */}  
+    <div
+      className="h-screen flex flex-col overflow-hidden bg-gradient-to-br from-gray-950 to-black text-white particle-bg"
+      style={
+        {
+          '--agent-accent': AGENT_ACCENTS[currentAgent],
+          '--agent-accent-glow': `color-mix(in srgb, ${AGENT_ACCENTS[currentAgent]} 20%, transparent)`,
+          '--agent-accent-border': `color-mix(in srgb, ${AGENT_ACCENTS[currentAgent]} 30%, transparent)`
+        } as React.CSSProperties
+      }
+    >
+      {/* Scanline overlay for phosphor scanline effect */}  
       <div className="scanline-overlay"></div>
       
       <TopBar
@@ -429,6 +512,8 @@ function App() {
               onClearConversations={handleClearConversations}
               speakReplies={speakReplies}
               onSpeakRepliesChange={setSpeakReplies}
+              crtEnabled={crtEnabled}
+              onCrtChange={setCrtEnabled}
             />
           </>
         )}

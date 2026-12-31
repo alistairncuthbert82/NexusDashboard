@@ -1,4 +1,5 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
+import { Copy, Check } from 'lucide-react';
 
 /**
  * Lightweight Markdown renderer (no external dependencies).
@@ -79,18 +80,39 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   });
 }
 
-const CodeBlock = ({ code, lang, blockKey }: { code: string; lang?: string; blockKey: string | number }) => (
-  <div key={blockKey} className="my-2 rounded-lg border border-cyan-500/25 bg-black/60 overflow-hidden">
-    {lang && (
-      <div className="px-3 py-1 text-[10px] uppercase tracking-widest text-cyan-500/70 bg-cyan-500/5 border-b border-cyan-500/20 font-mono">
-        {lang}
+const CodeBlock = ({ code, lang, blockKey }: { code: string; lang?: string; blockKey: string | number }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard API unavailable (insecure context / permission) — ignore.
+    }
+  };
+
+  return (
+    <div key={blockKey} className="code-block">
+      <div className="code-block__header">
+        <span className="code-block__lang">{lang ?? 'text'}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className={`code-block__copy${copied ? ' code-block__copy--copied' : ''}`}
+          aria-label={copied ? 'Copied' : 'Copy code'}
+        >
+          {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
       </div>
-    )}
-    <pre className="p-3 overflow-x-auto text-[13px] leading-relaxed font-mono text-gray-100 whitespace-pre">
-      <code>{code}</code>
-    </pre>
-  </div>
-);
+      <pre>
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
 
 const MarkdownText = ({ text }: { text: string }) => {
   // Split on ``` fences: even segments are markdown, odd segments are code.
