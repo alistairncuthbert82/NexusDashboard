@@ -20,7 +20,10 @@ services:
       HOST: 0.0.0.0
 
       # NEXUS Multi-Agent Workflow Engine
-      WORKFLOW_API_TOKEN: ${WORKFLOW_API_TOKEN:?WORKFLOW_API_TOKEN must be set}
+      # Optional bearer token for the /api/workflows surface. Leave unset to keep
+      # the workflow API disabled (secure default: 403 on every route) — see
+      # server/workflows/routes.mjs. Runtime-only; never baked into the image.
+      WORKFLOW_API_TOKEN: ${WORKFLOW_API_TOKEN:-}
       WORKFLOW_DATA_DIR: /app/data
 
     ports:

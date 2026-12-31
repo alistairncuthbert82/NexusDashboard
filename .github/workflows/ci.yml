@@ -64,5 +64,8 @@ jobs:
           fi
 
       # Builds both images: API (npm ci --omit=dev) and web (npm ci + tsc + vite build).
+      # --progress is a *global* Compose flag, so it must precede the `build` verb.
+      # WORKFLOW_API_TOKEN is an optional runtime env (not a build arg) — the API
+      # stays disabled (403) in CI, which is fine since we only build images here.
       - name: docker compose build
-        run: docker compose build --progress=plain
+        run: docker compose --progress=plain build
