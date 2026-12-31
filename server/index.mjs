@@ -8,6 +8,8 @@ import compression from 'compression';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { workflowsApiRouter } from './workflows/routes.mjs';
+import * as workflowDb from './workflows/database.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1054,6 +1056,17 @@ app.get('/api/forge/file', forgeAuthMiddleware, async (req, res) => {
     }
 });
 
+// ── NEXUS multi-agent workflow engine (Phase 1D secure API) ────────────
+// Successor to the Phase 1B router (workflows/router.mjs, now exercised
+// only by its standalone test suite): auth-gated routes over the same
+// store, with the orchestrator driving design + approve/reject/cancel
+// gates. Mounted before the 404 catch-all; it defines only
+// /api/workflows* routes (no catch-all inside), so it shadows no existing
+// app route and unmatched paths still reach the 404/SPA chain below.
+// Its own error handling shapes workflow responses (400/401/403/404/409/
+// 413/502/503) without leaking stacks or keys.
+app.use(workflowsApiRouter);
+
 // ── 404 + centralized error handling ───────────────────────────────────
 // Unknown routes (anything not matched above) → a clean JSON 404.
 app.use((req, res) => {
@@ -1095,6 +1108,11 @@ if (isMain) {
     server.close(() => {
       try {
         imageDb.close();
+      } catch {
+        /* already closed */
+      }
+      try {
+        workflowDb.close();
       } catch {
         /* already closed */
       }

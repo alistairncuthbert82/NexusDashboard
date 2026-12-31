@@ -6,6 +6,8 @@ import {
   Zap,
   Globe,
   Shield,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 type Agent = {
@@ -23,8 +25,31 @@ interface LeftSidebarProps {
   onRunPipeline?: (task: string) => void;
 }
 
+/** Persisted collapse state (mirror of the right sidebar's `nexus-right-collapsed`). */
+const COLLAPSE_KEY = 'nexus-left-collapsed';
+
 const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebarProps) => {
   const [pipelineTask, setPipelineTask] = useState('');
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(COLLAPSE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(COLLAPSE_KEY, String(next));
+      } catch {
+        // localStorage unavailable — collapse still works for the session.
+      }
+      return next;
+    });
+  };
+
   const [agents] = useState<Agent[]>([
     {
       id: 'nexus',
@@ -63,6 +88,30 @@ const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebar
     }
   ]);
 
+  // Collapsed rail — a thin strip with an expand chevron (mirror of the right sidebar).
+  if (collapsed) {
+    return (
+      <div className="w-10 bg-gray-900/50 backdrop-blur-sm border-r border-cyan-500/30 p-2 flex flex-col items-center">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title="Expand sidebar"
+          aria-label="Expand sidebar"
+          className="p-2 rounded-lg hover:bg-gray-800/50 transition-colors text-gray-400 hover:text-cyan-300"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+        <span
+          className="mt-4 text-[10px] tracking-[0.3em] text-gray-500 uppercase"
+          style={{ writingMode: 'vertical-rl' }}
+        >
+          AGENTS
+        </span>
+        <span className="mt-auto h-1.5 w-1.5 rounded-full bg-green-500" />
+      </div>
+    );
+  }
+
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'online': return 'bg-green-500';
@@ -78,18 +127,26 @@ const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebar
 
   return (
     <div className="w-64 bg-gray-900/50 backdrop-blur-sm border-r border-cyan-500/30 p-4 flex flex-col cyber-card">
-      {/* Header */}
-      <div className="mb-6">
-        <h2 className="text-xl font-bold text-cyan-300 flex items-center">
-          <Zap className="w-6 h-6 mr-2" />
-          Agents
+      {/* Header with collapse control (matches the right sidebar) */}
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="text-lg font-semibold text-cyan-300 flex items-center">
+          <Zap className="w-5 h-5 mr-2" />
+          Agent Network
         </h2>
-        <p className="text-xs text-gray-500 mt-1">System Intelligence Network</p>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          className="p-1.5 rounded-lg hover:bg-gray-800/50 transition-colors text-gray-400 hover:text-cyan-300"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
       </div>
 
       {/* Agent List */}
       <div className="flex-1 space-y-3">
-        {agents.map((agent) => (
+        {agents.map((agent, index) => (
           <div 
             key={agent.id}
             onClick={() => handleAgentClick(agent.id)}
@@ -103,7 +160,10 @@ const LeftSidebar = ({ currentAgent, onAgentChange, onRunPipeline }: LeftSidebar
                   {agent.icon}
                 </div>
                 <div>
-                  <h3 className="font-medium text-white">{agent.name}</h3>
+                  <h3 className="font-medium text-white flex items-center gap-2">
+                    <span className="truncate">{agent.name}</span>
+                    <kbd className="text-[9px] text-gray-500 border border-gray-700 rounded px-1 py-0.5 leading-none">{index + 1}</kbd>
+                  </h3>
                   <p className="text-xs text-gray-400">{agent.description}</p>
                 </div>
               </div>

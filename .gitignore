@@ -57,3 +57,6 @@ generated-images/
 
 # Temporary build files
 docker-build.log
+
+# Local-only dev proxy (machine-specific hosts-file router; not for the repo)
+local-proxy.conf

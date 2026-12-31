@@ -9,8 +9,9 @@ import {
   CircleX as CircleXIcon,
   Settings as SettingsIcon,
   Cpu,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
-import GpuMonitor from './GpuMonitor';
 
 interface Service {
   id: string;
@@ -19,25 +20,71 @@ interface Service {
   responseTime: number;
 }
 
+/** Shape of GET /system (served by gpu-monitor/server.mjs). */
+interface SystemSample {
+  cpu?: { usage?: number; onlineCores?: number; model?: string };
+  memory?: { usedGB?: number; totalGB?: number; pct?: number };
+  disk?: { usedGB?: number; totalGB?: number; pct?: number } | null;
+  uptimeSec?: number;
+  platform?: string;
+}
+
+/** Compact GPU reading from GET /gpu (reads data.result[0]). */
+interface GpuLite {
+  name?: string | null;
+  utilization: number;
+  vramUsed: number;
+  vramTotal: number;
+  temperature: number;
+}
+
 interface RightSidebarProps {
   autoScroll: boolean;
   onAutoScrollChange: (value: boolean) => void;
   onClearConversations: () => void;
   speakReplies: boolean;
   onSpeakRepliesChange: (value: boolean) => void;
+  crtEnabled: boolean;
+  onCrtChange: (value: boolean) => void;
 }
 
-const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, speakReplies, onSpeakRepliesChange }: RightSidebarProps) => {
+const COLLAPSE_KEY = 'nexus-right-collapsed';
+const SYSTEM_POLL_MS = 5000;
+
+const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, speakReplies, onSpeakRepliesChange, crtEnabled, onCrtChange }: RightSidebarProps) => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('system');
   const [services, setServices] = useState<Service[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState(() => ({
-    cpu: 45 + Math.round(Math.random() * 30),
-    memory: 50 + Math.round(Math.random() * 25),
-    storage: 40 + Math.round(Math.random() * 20),
-  }));
+  // Real telemetry from the gpu-monitor service (GET /system). `null` until
+  // the first sample arrives; `live` is false when the service is down.
+  const [metrics, setMetrics] = useState<{ cpu: number; memory: number; storage: number } | null>(null);
+  const [sysMeta, setSysMeta] = useState<{ cores?: number; memTotalGB?: number; diskTotalGB?: number; platform?: string } | null>(null);
+  const [live, setLive] = useState(false);
+  // GPU stats surfaced in the System Status card (GET /gpu). `gpu` is `null`
+  // until the first sample arrives; `gpuLive` is false when the service is down.
+  const [gpu, setGpu] = useState<GpuLite | null>(null);
+  const [gpuLive, setGpuLive] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(COLLAPSE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(COLLAPSE_KEY, String(next));
+      } catch {
+        // localStorage unavailable — collapse still works for the session.
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     // Function to fetch service health data
@@ -89,21 +136,68 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
     return () => window.removeEventListener('keydown', handleKey);
   }, [isSettingsOpen]);
 
-  // Simulate live system telemetry (no backend telemetry endpoint is available).
+  // Poll real system telemetry (CPU / RAM / disk) every 5s.
   useEffect(() => {
-    const drift = (current: number, baseline: number, spread: number) => {
-      const raw = current + (Math.random() - 0.5) * spread;
-      const clamped = Math.max(6, Math.min(98, raw));
-      return Math.round(clamped + (baseline - clamped) * 0.2);
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch('/system');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data: SystemSample = await res.json();
+        if (cancelled) return;
+        setMetrics({
+          cpu: Math.round(data.cpu?.usage ?? 0),
+          memory: Math.round(data.memory?.pct ?? 0),
+          storage: Math.round(data.disk?.pct ?? 0)
+        });
+        setSysMeta({
+          cores: data.cpu?.onlineCores,
+          memTotalGB: data.memory?.totalGB,
+          diskTotalGB: data.disk?.totalGB,
+          platform: data.platform
+        });
+        setLive(true);
+      } catch {
+        if (!cancelled) setLive(false);
+      }
     };
-    const interval = setInterval(() => {
-      setMetrics((prev) => ({
-        cpu: drift(prev.cpu, 62, 26),
-        memory: drift(prev.memory, 68, 12),
-        storage: drift(prev.storage, 48, 5),
-      }));
-    }, 2500);
-    return () => clearInterval(interval);
+    poll();
+    const id = window.setInterval(poll, SYSTEM_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Poll GPU telemetry (utilization / VRAM / temperature) every 5s. Kept
+  // separate from the /system poll so a GPU hiccup never drops CPU/RAM/disk.
+  useEffect(() => {
+    let cancelled = false;
+    const pollGpu = async () => {
+      try {
+        const res = await fetch('/gpu');
+        const data = await res.json();
+        if (cancelled) return;
+        const g = data?.result?.[0];
+        if (!res.ok || !g) throw new Error('no gpu');
+        setGpu({
+          name: g.name ?? null,
+          utilization: g['utilization.gpu'] ?? 0,
+          vramUsed: g['memory.used'] ?? 0,
+          vramTotal: g['memory.total'] ?? 1,
+          temperature: g['temperature.gpu'] ?? 0,
+        });
+        setGpuLive(true);
+      } catch {
+        if (!cancelled) setGpuLive(false);
+      }
+    };
+    pollGpu();
+    const id = window.setInterval(pollGpu, SYSTEM_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
   }, []);
 
   const handleSettingsClick = () => {
@@ -120,8 +214,46 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
   const loadColor = (value: number) =>
     value >= 85 ? 'text-red-400' : value >= 60 ? 'text-yellow-400' : 'text-green-400';
 
+  // Collapsed rail: a thin strip with an expand chevron.
+  if (collapsed) {
+    return (
+      <div className="w-10 bg-gray-900/50 backdrop-blur-sm border-l border-cyan-500/30 p-2 flex flex-col items-center">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title="Expand sidebar"
+          aria-label="Expand sidebar"
+          className="p-2 rounded-lg hover:bg-gray-800/50 transition-colors text-gray-400 hover:text-cyan-300"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        <span
+          className="mt-4 text-[10px] tracking-[0.3em] text-gray-500 uppercase"
+          style={{ writingMode: 'vertical-rl' }}
+        >
+          NEXUS SYS
+        </span>
+        <span className="mt-auto h-1.5 w-1.5 rounded-full" style={{ background: live ? '#4ade80' : '#f87171' }} />
+      </div>
+    );
+  }
+
   return (
     <div className="w-64 bg-gray-900/50 backdrop-blur-sm border-l border-cyan-500/30 p-4 flex flex-col">
+      {/* Header with collapse control */}
+      <div className="flex items-center justify-between mb-3">
+        <span className="text-[10px] tracking-[0.25em] text-gray-500 uppercase">Status Console</span>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          className="p-1.5 rounded-lg hover:bg-gray-800/50 transition-colors text-gray-400 hover:text-cyan-300"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+
       {/* Tab Navigation */}
       <div className="flex space-x-2 mb-4">
         <button
@@ -144,25 +276,10 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
         >
           Agents
         </button>
-        <button
-          onClick={() => setActiveTab('gpu')}
-          className={`flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-all duration-200 flex items-center justify-center gap-1.5 ${
-            activeTab === 'gpu'
-              ? 'bg-green-500/20 text-green-300 border border-green-500/30'
-              : 'bg-gray-800/50 text-gray-400 hover:bg-gray-700/50'
-          }`}
-        >
-          <Cpu className="w-4 h-4" />
-          GPU
-        </button>
       </div>
 
       {/* Content based on active tab */}
-      {activeTab === 'gpu' ? (
-        <div className="space-y-4">
-          <GpuMonitor />
-        </div>
-      ) : activeTab === 'system' ? (
+      {activeTab === 'system' ? (
         <div className="space-y-4">
           <div className="bg-gray-800/50 border border-cyan-500/20 rounded-lg p-3">
             <h3 className="font-medium text-cyan-300 flex items-center justify-between mb-2">
@@ -170,25 +287,66 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
                 <Zap className="w-4 h-4 mr-2" />
                 System Status
               </span>
-              <span className="flex items-center gap-1 text-[10px] font-normal text-green-400">
-                <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-                LIVE
+              <span className={`flex items-center gap-1 text-[10px] font-normal ${live ? 'text-green-400' : 'text-red-400'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${live ? 'bg-green-400 animate-pulse' : 'bg-red-400'}`} />
+                {live ? 'LIVE' : 'OFFLINE'}
               </span>
             </h3>
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between">
-                <span className="text-gray-400">CPU</span>
-                <span className={loadColor(metrics.cpu)}>{metrics.cpu}%</span>
+            {metrics ? (
+              <div className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-gray-400">CPU{sysMeta?.cores ? ` · ${sysMeta.cores}c` : ''}</span>
+                  <span className={loadColor(metrics.cpu)}>{metrics.cpu}%</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-400">Memory{sysMeta?.memTotalGB ? ` · ${sysMeta.memTotalGB}GB` : ''}</span>
+                  <span className={loadColor(metrics.memory)}>{metrics.memory}%</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-400">Storage{sysMeta?.diskTotalGB ? ` · ${sysMeta.diskTotalGB}GB` : ''}</span>
+                  <span className={loadColor(metrics.storage)}>{metrics.storage}%</span>
+                </div>
+                {sysMeta?.platform && (
+                  <p className="pt-1 text-[10px] text-gray-500 truncate" title={sysMeta.platform}>
+                    {sysMeta.platform}
+                  </p>
+                )}
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Memory</span>
-                <span className={loadColor(metrics.memory)}>{metrics.memory}%</span>
+            ) : (
+              <div className="text-sm text-gray-400">
+                {live
+                  ? 'Awaiting first telemetry sample…'
+                  : 'Telemetry offline — start gpu-monitor (node gpu-monitor/server.mjs)'}
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Storage</span>
-                <span className={loadColor(metrics.storage)}>{metrics.storage}%</span>
+            )}
+            {gpu && gpuLive && (
+              <div className="pt-3 mt-3 border-t border-gray-700/60">
+                <div className="flex items-center gap-1 text-[10px] tracking-widest text-green-400/80 uppercase mb-2">
+                  <Cpu className="w-3 h-3" />
+                  {gpu.name || 'GPU'}
+                </div>
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">GPU Util</span>
+                    <span className={loadColor(gpu.utilization)}>{gpu.utilization}%</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">VRAM</span>
+                    <span
+                      className={loadColor(
+                        gpu.vramTotal > 0 ? Math.round((gpu.vramUsed / gpu.vramTotal) * 100) : 0
+                      )}
+                    >
+                      {(gpu.vramUsed / 1024).toFixed(1)} / {(gpu.vramTotal / 1024).toFixed(0)} GB
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">GPU Temp</span>
+                    <span className={loadColor(gpu.temperature)}>{Math.round(gpu.temperature)}°C</span>
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div className="bg-gray-800/50 border border-purple-500/20 rounded-lg p-3">
@@ -338,6 +496,25 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
               </section>
 
               <section>
+                <h4 className="mb-3 text-sm font-semibold text-gray-300">Display</h4>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-gray-200">CRT / scanlines</p>
+                    <p className="text-xs text-gray-500">Phosphor scanline overlay and screen animations (off = reduced motion)</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={crtEnabled}
+                    onClick={() => onCrtChange(!crtEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${crtEnabled ? 'bg-cyan-500' : 'bg-gray-600'}`}
+                  >
+                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${crtEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+              </section>
+
+              <section>
                 <h4 className="mb-3 text-sm font-semibold text-gray-300">Data</h4>
                 <div className="flex items-center justify-between">
                   <div>
@@ -361,7 +538,7 @@ const RightSidebar = ({ autoScroll, onAutoScrollChange, onClearConversations, sp
                   <InfoIcon className="mt-0.5 h-5 w-5 text-cyan-400" />
                   <div>
                     <p className="text-sm text-gray-200">NEXUS Command Centre</p>
-                    <p className="text-xs text-gray-500">Cyberpunk multi-agent dashboard for NEXUS, ARCHITECT, FORGE, SENTINEL &amp; PIXEL</p>
+                    <p className="text-xs text-gray-500">Terminal multi-agent dashboard for NEXUS, ARCHITECT, FORGE, SENTINEL &amp; PIXEL</p>
                   </div>
                 </div>
               </section>
