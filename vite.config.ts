@@ -25,5 +25,13 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: false,
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'lcov', 'html'],
+      include: ['src/**/*.{ts,tsx}'],
+      // Baseline coverage floor — deliberately low for an early-stage app.
+      // Raise these as the suite grows; CI fails if coverage drops below them.
+      thresholds: { lines: 2, statements: 2, functions: 1, branches: 1 },
+    },
   },
 })
